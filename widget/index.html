@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI asistanı (örnek pencere)</title>
+<style>
+:root { --bg:#f7f7f5; --fg:#1d1d1b; --muted:#6b6b66; --card:#fff; --line:#e4e4df; --accent:#2f6f5e; --me:#e8f1ee; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#ececea; --muted:#a3a39d; --card:#20201e;
+  --line:#33332f; --accent:#6fbfa8; --me:#22332e; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+main { max-width:640px; margin:0 auto; padding:16px; }
+.chat { background:var(--card); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column;
+  min-height:70vh; }
+header { display:flex; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid var(--line); }
+.badge { background:var(--accent); color:var(--card); border-radius:999px; padding:2px 10px; font-size:12px;
+  font-weight:600; }
+#log { flex:1; padding:14px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
+.msg { max-width:85%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.bot { background:var(--bg); align-self:flex-start; } .me { background:var(--me); align-self:flex-end; }
+.meta { font-size:12px; color:var(--muted); align-self:flex-start; }
+form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
+input, select, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line);
+  border-radius:8px; padding:8px; min-width:0; }
+#text { flex:1; } button { background:var(--accent); color:var(--card); border:0; cursor:pointer; }
+.settings { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+label { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="settings">
+    <label>Uygulama anahtarı <input id="key" type="password" placeholder="demo-app-key" autocomplete="off"></label>
+    <label>Model <select id="model"></select></label>
+  </div>
+  <section class="chat" aria-label="AI asistanı">
+    <header><span class="badge" id="label">AI asistanı</span><span class="meta">Örnek sohbet penceresi</span></header>
+    <div id="log" aria-live="polite"></div>
+    <form id="form">
+      <input id="text" placeholder="Mesajınızı yazın" autocomplete="off" required>
+      <button type="submit">Gönder</button>
+    </form>
+  </section>
+</main>
+<script>
+const log = document.getElementById("log");
+const history = [];
+function add(cls, text) {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+async function init() {
+  const lang = (navigator.language || "tr").startsWith("tr") ? "tr" : "en";
+  const n = await (await fetch("/v1/notice?lang=" + lang)).json();
+  document.getElementById("label").textContent = n.label;
+  add("msg bot", n.first_message);
+  history.push({ role: "assistant", content: n.first_message });
+}
+async function loadModels() {
+  const key = document.getElementById("key").value.trim();
+  if (!key) return;
+  const r = await fetch("/v1/models", { headers: { Authorization: "Bearer " + key } });
+  if (!r.ok) return;
+  const sel = document.getElementById("model");
+  sel.innerHTML = "";
+  for (const m of (await r.json()).data) {
+    const o = document.createElement("option");
+    o.value = m.id; o.textContent = m.id + " (" + (m.owned_by === "local" ? "yerel" : "dış") + ")";
+    sel.appendChild(o);
+  }
+}
+document.getElementById("key").addEventListener("change", loadModels);
+document.getElementById("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = document.getElementById("text");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  add("msg me", text);
+  history.push({ role: "user", content: text });
+  const key = document.getElementById("key").value.trim();
+  try {
+    const r = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({ model: document.getElementById("model").value, messages: history }),
+    });
+    const data = await r.json();
+    const decision = r.headers.get("X-Gateway-Decision") || "-";
+    const routed = r.headers.get("X-Gateway-Model") || "-";
+    const found = r.headers.get("X-Gateway-Entities") || "yok";
+    if (!r.ok) {
+      add("msg bot", "İstek gönderilmedi: " + (data.error ? data.error.message : r.status));
+      history.pop();
+    } else {
+      const answer = data.choices[0].message.content;
+      add("msg bot", answer);
+      history.push({ role: "assistant", content: answer });
+    }
+    add("meta", "karar: " + decision + " · model: " + routed + " · bulunan: " + found);
+  } catch (e) {
+    add("msg bot", "Bağlantı hatası: " + e);
+    history.pop();
+  }
+});
+init();
+</script>
+</body>
+</html>

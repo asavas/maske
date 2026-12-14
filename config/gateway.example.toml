@@ -1,0 +1,69 @@
+# Maske configuration template.
+# Copy to gateway.toml (git-ignored) and fill in the hashes with:
+#   python3 -m maske keygen
+# Provider API keys are read from the environment variables named below; they are
+# never written into this file.
+
+[server]
+host = "127.0.0.1"          # put a TLS reverse proxy in front for anything beyond localhost
+port = 8080
+max_body_bytes = 10485760
+
+[storage]
+path = "../data/gateway.sqlite3"
+retention_days = 90         # rows older than this are deleted hourly and by 'purge'
+store_content = "masked"    # "masked": content stored with all personal data masked; "none": metadata only
+
+[policy]
+path = "policy.example.toml"  # re-read automatically when the file changes
+
+[admin]
+key_sha256 = ""             # admin key hash for /admin (dashboard, CSV export)
+
+# --- providers --------------------------------------------------------------
+
+# Local model through Ollama's OpenAI-compatible API.
+[providers.ollama]
+type = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+timeout_s = 300
+
+# Claude through the official anthropic SDK (pip install anthropic).
+[providers.anthropic]
+type = "anthropic"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+timeout_s = 600
+max_retries = 2
+# effort = "medium"         # optional: output_config.effort (low, medium, high, xhigh, max)
+fallbacks = "default"       # server-side refusal fallback; remove this line to turn it off
+
+# Any other OpenAI-compatible service, e.g. OpenAI or a vLLM server.
+# [providers.openai]
+# type = "openai_compatible"
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+
+# --- models: the names applications use -------------------------------------
+
+[models.yerel]
+provider = "ollama"
+upstream_model = "qwen2.5:7b-instruct"   # example; model choice is an open question (DESIGN.md)
+location = "local"
+
+[models.yerel-embed]
+provider = "ollama"
+upstream_model = "nomic-embed-text"      # example
+location = "local"
+kind = "embeddings"
+
+[models.claude]
+provider = "anthropic"
+upstream_model = "claude-opus-5-5"
+location = "external"
+
+# --- applications -------------------------------------------------------------
+
+[apps.demo]
+key_sha256 = ""                          # from 'keygen'
+allowed_models = ["*"]

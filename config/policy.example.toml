@@ -1,0 +1,49 @@
+# Maske policy (example).
+# Changes apply on the next request, without a restart. A file that does not parse is
+# rejected and the previous policy stays in force (shown on /healthz and the dashboard).
+#
+# Data classes: TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON, UNSCANNED (images, files,
+#               anything the recognizers cannot read)
+# Locations:    local (model runs inside the organisation), external (outside)
+# Actions:      allow, mask, route_local (external only), block
+# When several data classes are found, the strictest action wins:
+#   block > route_local > mask > allow
+
+version = "2026-11-21-ornek"
+
+# Entities below this confidence are ignored. PERSON is dictionary-based and weak.
+min_confidence = 0.5
+
+# Where route_local sends chat and embedding requests.
+local_fallback_model = "yerel"
+local_embedding_model = "yerel-embed"
+
+placeholder_hint = true   # tell the model to keep <TCKN_1>-style placeholders unchanged
+unmask = true             # put the real values back into the response
+
+# Used for every data class without its own rule.
+[defaults]
+external = "mask"
+local = "allow"
+
+# A request with a valid TCKN never leaves the organisation.
+[rules.TCKN]
+external = "route_local"
+
+# Content the gateway cannot read never goes out.
+[rules.UNSCANNED]
+external = "block"
+local = "allow"
+
+# AI notice for chat windows (EU AI Act Art. 50(1)); added to the first answer.
+[notice]
+enabled = true
+language = "tr"
+
+# Per-application overrides start from the settings above.
+[apps.ik-asistani.rules.TCKN]
+external = "block"
+local = "allow"
+
+[apps.ik-asistani.rules.PERSON]
+external = "mask"

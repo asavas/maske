@@ -1,0 +1,371 @@
+"""Request pipeline, independent of HTTP:
+
+identity -> detection -> policy -> masking -> routing -> unmasking -> notice -> log
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import time
+import uuid
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+from .config import AppConfig, Config
+from .masking import PLACEHOLDER_HINT, Masker, StreamUnmasker, mask_for_log
+from .notice import notice
+from .policy import BLOCK, UNSCANNED, PolicyStore
+from .providers import Provider, UpstreamError, build_providers, text_of
+from .recognizers import detect
+from .storage import Storage, iso, utc_now
+
+LOG_MIN_SCORE = 0.4  # logs are masked more aggressively than traffic
+
+
+@dataclass
+class GatewayResponse:
+    status: int
+    headers: dict[str, str] = field(default_factory=dict)
+    body: dict | None = None
+    stream: Iterator[bytes] | None = None
+
+
+def error_body(message: str, err_type: str, code: str | None = None) -> dict:
+    return {"error": {"message": message, "type": err_type, "code": code}}
+
+
+# --------------------------------------------------------------------------- text access
+
+
+class _TextSlots:
+    """Collects every text field of a request so it can be scanned and rewritten."""
+
+    def __init__(self):
+        self.slots: list[tuple[object, object]] = []  # (container, key)
+        self.unscanned = False
+
+    def add(self, container, key) -> None:
+        if isinstance(container[key], str):
+            self.slots.append((container, key))
+
+    def texts(self) -> list[str]:
+        return [c[k] for c, k in self.slots]
+
+
+def _chat_slots(body: dict) -> _TextSlots:
+    slots = _TextSlots()
+    for m in body.get("messages", []):
+        content = m.get("content")
+        if isinstance(content, str):
+            slots.add(m, "content")
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    slots.add(part, "text")
+                elif isinstance(part, dict):
+                    slots.unscanned = True
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            if "arguments" in fn:
+                slots.add(fn, "arguments")
+    return slots
+
+
+def _embedding_slots(body: dict) -> _TextSlots:
+    slots = _TextSlots()
+    inp = body.get("input")
+    if isinstance(inp, str):
+        slots.add(body, "input")
+    elif isinstance(inp, list):
+        for i, item in enumerate(inp):
+            if isinstance(item, str):
+                slots.add(inp, i)
+            else:
+                slots.unscanned = True  # token arrays cannot be scanned
+    return slots
+
+
+# --------------------------------------------------------------------------- gateway
+
+
+class Gateway:
+    def __init__(self, config: Config, policy_store: PolicyStore | None = None,
+                 storage: Storage | None = None, providers: dict[str, Provider] | None = None):
+        self.config = config
+        self.policies = policy_store or PolicyStore(config.policy_path, config.model_locations)
+        self.storage = storage or Storage(config.db_path, config.retention_days)
+        self.providers = providers if providers is not None else build_providers(config.providers)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _headers(self, request_id: str, decision: str, model: str | None, found: Counter) -> dict[str, str]:
+        headers = {"X-Gateway-Request-Id": request_id, "X-Gateway-Decision": decision}
+        if model:
+            headers["X-Gateway-Model"] = model
+        if found:
+            headers["X-Gateway-Entities"] = ",".join(f"{k}={v}" for k, v in sorted(found.items()))
+        return headers
+
+    def _log(self, **record) -> None:
+        if self.config.store_content == "none":
+            record["request_masked"] = None
+            record["response_masked"] = None
+        self.storage.log(record)
+
+    def _scan(self, slots: _TextSlots, thresholds: dict[str, float]):
+        entities_per_slot = []
+        found: Counter[str] = Counter()
+        for text in slots.texts():
+            ents = [e for e in detect(text) if e.score >= thresholds.get(e.type, 0.5)]
+            entities_per_slot.append(ents)
+            found.update(e.type for e in ents)
+        if slots.unscanned:
+            found[UNSCANNED] += 1
+        return entities_per_slot, found
+
+    def _check_model(self, app: AppConfig, model, kind: str) -> GatewayResponse | None:
+        if not isinstance(model, str) or model not in self.config.models:
+            return GatewayResponse(404, body=error_body(f"model {model!r} is not configured", "invalid_request_error",
+                                                       "model_not_found"))
+        if self.config.models[model].kind != kind:
+            return GatewayResponse(400, body=error_body(f"model {model!r} is not a {kind} model",
+                                                       "invalid_request_error", "wrong_model_kind"))
+        if not app.allows(model):
+            return GatewayResponse(403, body=error_body(f"app {app.name!r} may not use model {model!r}",
+                                                       "permission_error", "model_not_allowed"))
+        return None
+
+    # ------------------------------------------------------------------ chat
+
+    def chat(self, app: AppConfig, user: str | None, body: dict) -> GatewayResponse:
+        t0 = time.perf_counter()
+        request_id = f"vgw-{uuid.uuid4().hex[:20]}"
+        model = body.get("model")
+        if not isinstance(body.get("messages"), list) or not body["messages"]:
+            return GatewayResponse(400, body=error_body("'messages' must be a non-empty list", "invalid_request_error"))
+        problem = self._check_model(app, model, "chat")
+        if problem:
+            return problem
+
+        policy = self.policies.get()
+        ap = policy.for_app(app.name)
+        original = body
+        body = copy.deepcopy(body)
+        stream = bool(body.pop("stream", False))
+        slots = _chat_slots(body)
+        entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        decision = policy.evaluate(app.name, found, model, self.config.model_locations, "chat")
+
+        all_text = "\n".join(slots.texts())
+        log_base = dict(
+            id=request_id, ts=iso(utc_now()), app=app.name, user_id=user, endpoint="chat",
+            requested_model=model, routed_model=decision.target_model, location=decision.location,
+            decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=int(stream),
+            request_masked=mask_for_log(_messages_for_log(original), LOG_MIN_SCORE), policy_version=policy.version,
+        )
+        headers = self._headers(request_id, decision.action, decision.target_model, found)
+
+        if decision.action == BLOCK:
+            msg = "request blocked by policy: " + "; ".join(decision.reasons)
+            self._log(**log_base, status=403, error=msg,
+                      latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0))
+            return GatewayResponse(403, headers, error_body(msg, "policy_blocked", "personal_data_blocked"))
+
+        # Mask the selected data classes in place.
+        masker = Masker(reserved_text=all_text)
+        for (container, key), ents in zip(slots.slots, entities_per_slot):
+            to_mask = [e for e in ents if e.type in decision.mask_types]
+            if to_mask:
+                container[key] = masker.mask(container[key], to_mask)
+        if masker.mapping_size and ap.placeholder_hint:
+            body["messages"].insert(0, {"role": "system", "content": PLACEHOLDER_HINT})
+        unmasker_active = ap.unmask and masker.mapping_size > 0
+
+        first_turn = not any(m.get("role") == "assistant" for m in body["messages"])
+        notice_text = notice(ap.notice_language)["first_message"] if ap.notice_enabled and first_turn else None
+        if notice_text:
+            headers["X-Gateway-AI-Notice"] = "1"
+
+        target = self.config.models[decision.target_model]
+        provider = self.providers[target.provider]
+
+        if stream:
+            return self._chat_stream(provider, target, body, masker if unmasker_active else None, notice_text,
+                                     headers, log_base, t0)
+
+        t_up = time.perf_counter()
+        try:
+            result = provider.chat(body, target.upstream_model)
+        except UpstreamError as exc:
+            up_ms = _ms(t_up)
+            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
+                      latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
+                                   error_body(exc.message, "upstream_error"))
+        up_ms = _ms(t_up)
+
+        result["model"] = decision.target_model
+        for choice in result.get("choices", []):
+            message = choice.get("message") or {}
+            if unmasker_active:
+                if isinstance(message.get("content"), str):
+                    message["content"] = masker.unmask(message["content"])
+                for call in message.get("tool_calls") or []:
+                    fn = call.get("function") or {}
+                    if isinstance(fn.get("arguments"), str):
+                        fn["arguments"] = masker.unmask(fn["arguments"])
+            if notice_text and choice.get("index", 0) == 0 and isinstance(message.get("content"), str):
+                message["content"] = f"{notice_text}\n\n{message['content']}"
+        masker.clear()
+
+        usage = result.get("usage") or {}
+        response_text = "\n".join(text_of((c.get("message") or {}).get("content")) for c in result.get("choices", []))
+        self._log(**log_base, status=200, response_masked=mask_for_log(response_text, LOG_MIN_SCORE),
+                  prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+                  latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+        return GatewayResponse(200, headers, result)
+
+    def _chat_stream(self, provider, target, body, masker, notice_text, headers, log_base, t0) -> GatewayResponse:
+        t_up = time.perf_counter()
+        upstream = iter(provider.chat_stream(body, target.upstream_model))
+        try:
+            first = next(upstream, None)  # surface connection errors as an HTTP status
+        except UpstreamError as exc:
+            up_ms = _ms(t_up)
+            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
+                      latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
+                                   error_body(exc.message, "upstream_error"))
+        first_wait_ms = _ms(t_up)
+
+        def events() -> Iterator[bytes]:
+            unmaskers: dict[int, StreamUnmasker] = {}
+            collected: list[str] = []
+            usage: dict = {}
+            status, error = 200, None
+            upstream_ms = first_wait_ms
+            notice_pending = notice_text
+            chunk = first
+            try:
+                while chunk is not None:
+                    chunk["model"] = log_base["routed_model"]
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    for choice in chunk.get("choices", []):
+                        idx = choice.get("index", 0)
+                        un = unmaskers.setdefault(idx, StreamUnmasker(masker))
+                        delta = choice.get("delta") or {}
+                        text = delta.get("content")
+                        if isinstance(text, str):
+                            text = un.feed(text)
+                            if notice_pending and idx == 0:
+                                text = f"{notice_pending}\n\n{text}"
+                                notice_pending = None
+                            delta["content"] = text
+                        if choice.get("finish_reason") is not None:
+                            rest = un.flush()
+                            if rest:
+                                delta["content"] = (delta.get("content") or "") + rest
+                        if delta.get("content"):
+                            collected.append(delta["content"])
+                    yield _sse(chunk)
+                    t_next = time.perf_counter()
+                    chunk = next(upstream, None)
+                    upstream_ms += _ms(t_next)
+                # Anything still buffered (stream ended without finish_reason).
+                tail = "".join(un.flush() for un in unmaskers.values())
+                if tail:
+                    collected.append(tail)
+                    yield _sse({"id": "tail", "object": "chat.completion.chunk", "model": log_base["routed_model"],
+                                "choices": [{"index": 0, "delta": {"content": tail}, "finish_reason": None}]})
+                yield b"data: [DONE]\n\n"
+            except UpstreamError as exc:
+                status, error = exc.status, mask_for_log(exc.message, LOG_MIN_SCORE)
+                yield _sse(error_body(exc.message, "upstream_error"))
+            finally:
+                if masker:
+                    masker.clear()
+                total = _ms(t0)
+                self._log(**log_base, status=status, error=error,
+                          response_masked=mask_for_log("".join(collected), LOG_MIN_SCORE),
+                          prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+                          latency_total_ms=total, latency_gateway_ms=total - upstream_ms)
+
+        headers = {**headers, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+        return GatewayResponse(200, headers, stream=events())
+
+    # ------------------------------------------------------------------ embeddings
+
+    def embeddings(self, app: AppConfig, user: str | None, body: dict) -> GatewayResponse:
+        t0 = time.perf_counter()
+        request_id = f"vgw-{uuid.uuid4().hex[:20]}"
+        model = body.get("model")
+        if "input" not in body:
+            return GatewayResponse(400, body=error_body("'input' is required", "invalid_request_error"))
+        problem = self._check_model(app, model, "embeddings")
+        if problem:
+            return problem
+        policy = self.policies.get()
+        ap = policy.for_app(app.name)
+        body = copy.deepcopy(body)
+        slots = _embedding_slots(body)
+        entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        decision = policy.evaluate(app.name, found, model, self.config.model_locations, "embeddings")
+        log_base = dict(
+            id=request_id, ts=iso(utc_now()), app=app.name, user_id=user, endpoint="embeddings",
+            requested_model=model, routed_model=decision.target_model, location=decision.location,
+            decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=0,
+            request_masked=mask_for_log("\n".join(slots.texts()), LOG_MIN_SCORE), policy_version=policy.version,
+        )
+        headers = self._headers(request_id, decision.action, decision.target_model, found)
+        if decision.action == BLOCK:
+            msg = "request blocked by policy: " + "; ".join(decision.reasons)
+            self._log(**log_base, status=403, error=msg, latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0))
+            return GatewayResponse(403, headers, error_body(msg, "policy_blocked", "personal_data_blocked"))
+        masker = Masker(reserved_text="\n".join(slots.texts()))
+        for (container, key), ents in zip(slots.slots, entities_per_slot):
+            to_mask = [e for e in ents if e.type in decision.mask_types]
+            if to_mask:
+                container[key] = masker.mask(container[key], to_mask)
+        masker.clear()  # embeddings are vectors; nothing to unmask
+        target = self.config.models[decision.target_model]
+        t_up = time.perf_counter()
+        try:
+            result = self.providers[target.provider].embeddings(body, target.upstream_model)
+        except UpstreamError as exc:
+            up_ms = _ms(t_up)
+            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
+                      latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
+                                   error_body(exc.message, "upstream_error"))
+        up_ms = _ms(t_up)
+        result["model"] = decision.target_model
+        usage = result.get("usage") or {}
+        self._log(**log_base, status=200, prompt_tokens=usage.get("prompt_tokens"),
+                  latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+        return GatewayResponse(200, headers, result)
+
+    def close(self) -> None:
+        self.storage.close()
+
+
+def _ms(t_start: float) -> float:
+    return (time.perf_counter() - t_start) * 1000
+
+
+def _sse(obj: dict) -> bytes:
+    return b"data: " + json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n\n"
+
+
+def _messages_for_log(body: dict) -> str:
+    lines = []
+    for m in body.get("messages", []):
+        text = text_of(m.get("content"))
+        if isinstance(m.get("content"), list) and any(
+            isinstance(p, dict) and p.get("type") != "text" for p in m["content"]
+        ):
+            text += " [non-text content omitted]"
+        lines.append(f"{m.get('role')}: {text}")
+    return "\n".join(lines)

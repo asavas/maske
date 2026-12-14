@@ -1,0 +1,177 @@
+"""Gateway configuration (TOML): server, storage, providers, models, apps.
+
+Secrets never live in this file: application and admin keys are stored as SHA-256
+hashes, and provider API keys are read from environment variables named here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+import tomllib
+from dataclasses import dataclass, field
+
+from .policy import LOCAL, LOCATIONS
+
+PROVIDER_TYPES = ("openai_compatible", "anthropic", "mock")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass
+class ProviderConfig:
+    name: str
+    type: str
+    base_url: str = ""
+    api_key_env: str = ""
+    timeout_s: float = 120.0
+    options: dict = field(default_factory=dict)
+
+    @property
+    def api_key(self) -> str:
+        return os.environ.get(self.api_key_env, "") if self.api_key_env else ""
+
+
+@dataclass
+class ModelConfig:
+    name: str  # name the applications use
+    provider: str
+    upstream_model: str
+    location: str  # local or external
+    kind: str = "chat"  # chat or embeddings
+
+
+@dataclass
+class AppConfig:
+    name: str
+    key_sha256: str
+    allowed_models: list[str]
+
+    def allows(self, model: str) -> bool:
+        return "*" in self.allowed_models or model in self.allowed_models
+
+
+@dataclass
+class Config:
+    host: str
+    port: int
+    max_body_bytes: int
+    db_path: str
+    retention_days: int
+    store_content: str  # masked or none
+    policy_path: str
+    admin_key_sha256: str
+    providers: dict[str, ProviderConfig]
+    models: dict[str, ModelConfig]
+    apps: dict[str, AppConfig]
+    base_dir: str = "."
+
+    @property
+    def model_locations(self) -> dict[str, str]:
+        return {name: m.location for name, m in self.models.items()}
+
+    def app_for_key(self, key: str) -> AppConfig | None:
+        digest = hash_key(key)
+        found = None
+        for app in self.apps.values():
+            if hmac.compare_digest(app.key_sha256, digest):
+                found = app
+        return found
+
+    def is_admin_key(self, key: str) -> bool:
+        return bool(self.admin_key_sha256) and hmac.compare_digest(self.admin_key_sha256, hash_key(key))
+
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def new_key(prefix: str = "vgw") -> tuple[str, str]:
+    key = f"{prefix}_{secrets.token_urlsafe(32)}"
+    return key, hash_key(key)
+
+
+def _resolve(base_dir: str, path: str) -> str:
+    return path if os.path.isabs(path) else os.path.normpath(os.path.join(base_dir, path))
+
+
+def parse_config(raw: dict, base_dir: str = ".") -> Config:
+    server = raw.get("server", {})
+    storage = raw.get("storage", {})
+    policy = raw.get("policy", {})
+    admin = raw.get("admin", {})
+
+    providers: dict[str, ProviderConfig] = {}
+    for name, p in raw.get("providers", {}).items():
+        ptype = p.get("type")
+        if ptype not in PROVIDER_TYPES:
+            raise ConfigError(f"providers.{name}.type: expected one of {', '.join(PROVIDER_TYPES)}")
+        if ptype != "mock" and not p.get("base_url"):
+            raise ConfigError(f"providers.{name}.base_url is required")
+        known = {"type", "base_url", "api_key_env", "timeout_s"}
+        providers[name] = ProviderConfig(
+            name=name,
+            type=ptype,
+            base_url=p.get("base_url", "").rstrip("/"),
+            api_key_env=p.get("api_key_env", ""),
+            timeout_s=float(p.get("timeout_s", 120)),
+            options={k: v for k, v in p.items() if k not in known},
+        )
+
+    models: dict[str, ModelConfig] = {}
+    for name, m in raw.get("models", {}).items():
+        if m.get("provider") not in providers:
+            raise ConfigError(f"models.{name}.provider: unknown provider {m.get('provider')!r}")
+        if m.get("location") not in LOCATIONS:
+            raise ConfigError(f"models.{name}.location: expected 'local' or 'external'")
+        kind = m.get("kind", "chat")
+        if kind not in ("chat", "embeddings"):
+            raise ConfigError(f"models.{name}.kind: expected 'chat' or 'embeddings'")
+        models[name] = ModelConfig(name, m["provider"], m.get("upstream_model", name), m["location"], kind)
+
+    apps: dict[str, AppConfig] = {}
+    for name, a in raw.get("apps", {}).items():
+        digest = a.get("key_sha256", "")
+        if len(digest) != 64:
+            raise ConfigError(f"apps.{name}.key_sha256: expected a SHA-256 hex digest (see 'keygen')")
+        allowed = a.get("allowed_models", ["*"])
+        for model in allowed:
+            if model != "*" and model not in models:
+                raise ConfigError(f"apps.{name}.allowed_models: unknown model {model!r}")
+        apps[name] = AppConfig(name, digest.lower(), list(allowed))
+
+    store_content = storage.get("store_content", "masked")
+    if store_content not in ("masked", "none"):
+        raise ConfigError("storage.store_content: expected 'masked' or 'none'")
+
+    return Config(
+        host=server.get("host", "127.0.0.1"),
+        port=int(server.get("port", 8080)),
+        max_body_bytes=int(server.get("max_body_bytes", 10 * 1024 * 1024)),
+        db_path=_resolve(base_dir, storage.get("path", "data/gateway.sqlite3")),
+        retention_days=int(storage.get("retention_days", 90)),
+        store_content=store_content,
+        policy_path=_resolve(base_dir, policy.get("path", "policy.toml")),
+        admin_key_sha256=admin.get("key_sha256", "").lower(),
+        providers=providers,
+        models=models,
+        apps=apps,
+        base_dir=base_dir,
+    )
+
+
+def load_config(path: str) -> Config:
+    with open(path, "rb") as f:
+        try:
+            raw = tomllib.load(f)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{path}: {exc}") from exc
+    return parse_config(raw, base_dir=os.path.dirname(os.path.abspath(path)))
+
+
+def local_models(config: Config) -> list[str]:
+    return [n for n, m in config.models.items() if m.location == LOCAL]
