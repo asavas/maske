@@ -162,7 +162,8 @@ class GatewayFixture:
     """A configured gateway (mock + stub upstreams) with a running HTTP server."""
 
     def __init__(self, policy_text: str = POLICY, with_anthropic: bool = False, store_content: str = "masked",
-                 anthropic_options: dict | None = None):
+                 anthropic_options: dict | None = None, openai_headers: dict | None = None,
+                 openai_headers_env: dict | None = None):
         self.tmp = tempfile.TemporaryDirectory()
         self.policy_path = os.path.join(self.tmp.name, "policy.toml")
         with open(self.policy_path, "w") as f:
@@ -176,7 +177,9 @@ class GatewayFixture:
             "admin": {"key_sha256": hash_key(ADMIN_KEY)},
             "providers": {
                 "mock": {"type": "mock"},
-                "ext": {"type": "openai_compatible", "base_url": openai_url + "/v1"},
+                "ext": {"type": "openai_compatible", "base_url": openai_url + "/v1",
+                        **({"headers": openai_headers} if openai_headers is not None else {}),
+                        **({"headers_env": openai_headers_env} if openai_headers_env is not None else {})},
             },
             "models": {
                 "local": {"provider": "mock", "upstream_model": "echo", "location": "local"},

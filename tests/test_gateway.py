@@ -2,8 +2,10 @@ import base64
 import csv
 import io
 import json
+import os
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from helpers import ADMIN_KEY, APP_KEY, HR_KEY, GatewayFixture, stream_text
 
@@ -164,6 +166,70 @@ class GatewayHTTPTest(unittest.TestCase):
         status, _, data = self.gw.request("GET", "/widget/", key=None)
         self.assertEqual(status, 200)
         self.assertIn(b"/v1/notice", data)
+
+
+class PortkeyHeadersTest(unittest.TestCase):
+    def setUp(self):
+        self.gw = GatewayFixture(
+            openai_headers={"x-portkey-provider": "openai"},
+            openai_headers_env={"x-portkey-api-key": "PORTKEY_API_KEY"},
+        )
+
+    def tearDown(self):
+        self.gw.close()
+
+    @staticmethod
+    def _headers(record: dict) -> dict[str, str]:
+        return {name.lower(): value for name, value in record["headers"].items()}
+
+    def test_headers_reach_chat_stream_and_embeddings(self):
+        with patch.dict(os.environ):
+            os.environ["PORTKEY_API_KEY"] = "portkey-test-key"
+            status, _, _ = self.gw.chat("hello")
+            self.assertEqual(status, 200)
+            status, _, stream = self.gw.chat("hello", stream=True)
+            self.assertEqual(status, 200)
+            self.assertTrue(stream.rstrip().endswith("data: [DONE]"))
+            status, _, _ = self.gw.request(
+                "POST", "/v1/embeddings",
+                {"model": "external-embed", "input": "hello"},
+            )
+            self.assertEqual(status, 200)
+
+            self.assertEqual(len(self.gw.openai_received), 3)
+            for record in self.gw.openai_received:
+                headers = self._headers(record)
+                self.assertEqual(headers["x-portkey-provider"], "openai")
+                self.assertEqual(headers["x-portkey-api-key"], "portkey-test-key")
+
+    def test_secret_header_value_is_redacted_from_upstream_errors(self):
+        from maske.providers import OpenAICompatibleProvider, UpstreamError
+        from maske.config import ProviderConfig
+        import urllib.error
+        cfg = ProviderConfig(name="p", type="openai_compatible", base_url="http://127.0.0.1:9",
+                             headers={"x-portkey-provider": "openai"},
+                             headers_env={"x-portkey-api-key": "PORTKEY_API_KEY"})
+        provider = OpenAICompatibleProvider(cfg)
+        body = io.BytesIO(b"bad key portkey-secret-value for provider openai")
+        err = urllib.error.HTTPError("http://x", 401, "Unauthorized", {}, body)
+        with patch.dict(os.environ, {"PORTKEY_API_KEY": "portkey-secret-value"}), \
+                patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(UpstreamError) as ctx:
+                provider.chat({"messages": []}, "m")
+        message = str(ctx.exception)
+        self.assertNotIn("portkey-secret-value", message)
+        self.assertIn("[redacted]", message)
+        self.assertIn("provider openai", message)
+
+    def test_missing_environment_value_omits_header(self):
+        with patch.dict(os.environ):
+            os.environ.pop("PORTKEY_API_KEY", None)
+            status, _, _ = self.gw.chat("hello")
+            self.assertEqual(status, 200)
+
+        headers = self._headers(self.gw.openai_received[-1])
+        self.assertEqual(headers["x-portkey-provider"], "openai")
+        self.assertNotIn("x-portkey-api-key", headers)
 
 
 class NoticeTest(unittest.TestCase):

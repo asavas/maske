@@ -44,6 +44,18 @@ fallbacks = "default"       # server-side refusal fallback; remove this line to 
 # base_url = "https://api.openai.com/v1"
 # api_key_env = "OPENAI_API_KEY"
 
+# Example: route through Portkey's open-source gateway (default port 8787).
+# Provider credentials use Authorization; the Portkey key is read from the environment.
+# [providers.portkey]
+# type = "openai_compatible"
+# base_url = "http://127.0.0.1:8787/v1"
+# api_key_env = "OPENAI_API_KEY"
+# [providers.portkey.headers]
+# "x-portkey-provider" = "openai"
+# [providers.portkey.headers_env]
+# "x-portkey-api-key" = "PORTKEY_API_KEY"
+# Additional headers can override Authorization when required.
+
 # --- models: the names applications use -------------------------------------
 
 [models.yerel]

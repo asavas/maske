@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import tomllib
 from dataclasses import dataclass, field
@@ -30,6 +31,8 @@ class ProviderConfig:
     api_key_env: str = ""
     timeout_s: float = 120.0
     options: dict = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
+    headers_env: dict[str, str] = field(default_factory=dict)
 
     @property
     def api_key(self) -> str:
@@ -99,6 +102,42 @@ def _resolve(base_dir: str, path: str) -> str:
     return path if os.path.isabs(path) else os.path.normpath(os.path.join(base_dir, path))
 
 
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
+_FORBIDDEN_PROVIDER_HEADERS = {"content-type", "content-length", "host", "accept", "transfer-encoding"}
+
+
+def _provider_headers(name: str, p: dict, ptype: str) -> tuple[dict[str, str], dict[str, str]]:
+    headers: dict[str, str] = {}
+    headers_env: dict[str, str] = {}
+    for key in ("headers", "headers_env"):
+        if key not in p:
+            continue
+        table = p[key]
+        if not isinstance(table, dict):
+            raise ConfigError(f"providers.{name}.{key}: expected a table")
+        if ptype != "openai_compatible":
+            raise ConfigError(f"providers.{name}.{key} is only valid for openai_compatible providers")
+        validated: dict[str, str] = {}
+        for header, value in table.items():
+            if not isinstance(header, str) or not isinstance(value, str):
+                raise ConfigError(f"providers.{name}.{key}: header names and values must be strings")
+            if not _HEADER_NAME.fullmatch(header):
+                raise ConfigError(f"providers.{name}.{key}: invalid header name")
+            if header.lower() in _FORBIDDEN_PROVIDER_HEADERS:
+                raise ConfigError(f"providers.{name}.{key}: header {header!r} cannot be set")
+            if any(char in value for char in "\r\n\0"):
+                raise ConfigError(f"providers.{name}.{key}: header values cannot contain CR, LF, or NUL")
+            validated[header] = value
+        if key == "headers":
+            headers = validated
+        else:
+            headers_env = validated
+
+    if {header.lower() for header in headers} & {header.lower() for header in headers_env}:
+        raise ConfigError(f"providers.{name}: headers and headers_env cannot define the same header")
+    return headers, headers_env
+
+
 def parse_config(raw: dict, base_dir: str = ".") -> Config:
     server = raw.get("server", {})
     storage = raw.get("storage", {})
@@ -112,7 +151,8 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
             raise ConfigError(f"providers.{name}.type: expected one of {', '.join(PROVIDER_TYPES)}")
         if ptype != "mock" and not p.get("base_url"):
             raise ConfigError(f"providers.{name}.base_url is required")
-        known = {"type", "base_url", "api_key_env", "timeout_s"}
+        headers, headers_env = _provider_headers(name, p, ptype)
+        known = {"type", "base_url", "api_key_env", "timeout_s", "headers", "headers_env"}
         providers[name] = ProviderConfig(
             name=name,
             type=ptype,
@@ -120,6 +160,8 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
             api_key_env=p.get("api_key_env", ""),
             timeout_s=float(p.get("timeout_s", 120)),
             options={k: v for k, v in p.items() if k not in known},
+            headers=headers,
+            headers_env=headers_env,
         )
 
     models: dict[str, ModelConfig] = {}

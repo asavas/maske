@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -116,9 +117,22 @@ class OpenAICompatibleProvider(Provider):
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
+        headers.update(self.config.headers)
+        for header, env_name in self.config.headers_env.items():
+            value = os.environ.get(env_name, "")
+            if not value:
+                continue
+            headers[header] = value
+        if any(any(char in value for char in "\r\n\0") for value in headers.values()):
+            raise UpstreamError(500, "configured upstream header value is invalid")
         return urllib.request.Request(
             self.config.base_url + path, data=json.dumps(payload).encode(), headers=headers, method="POST"
         )
+
+    def _secret_values(self) -> list[str]:
+        """Values that must never appear in an error message: the API key and env-sourced header values."""
+        values = [self.config.api_key] + [os.environ.get(env, "") for env in self.config.headers_env.values()]
+        return sorted({v for v in values if v}, key=len, reverse=True)
 
     def _open(self, req: urllib.request.Request):
         try:
@@ -126,6 +140,8 @@ class OpenAICompatibleProvider(Provider):
         except urllib.error.HTTPError as exc:
             detail = exc.read(2000).decode("utf-8", "replace")
             exc.close()
+            for value in self._secret_values():
+                detail = detail.replace(value, "[redacted]")
             raise UpstreamError(exc.code, f"upstream {self.config.name}: HTTP {exc.code}: {detail}") from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise UpstreamError(502, f"upstream {self.config.name} unreachable: {exc}") from None

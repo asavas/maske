@@ -38,6 +38,8 @@ Kodda karşılığı: `maske/core.py` (akış), `recognizers.py` (2), `policy.py
 | md. 50 | Sohbet penceresi için "AI asistanı" etiketi ve ilk mesaj metni (TR, EN); politikada açıksa ilk yanıta bildirim | Var; metinler hukukçu kontrolü bekliyor |
 | Panel | İstek sayısı, engellenen istek, model dağılımı, bulunan kişisel veri türleri, uygulamalar, gecikme | Var (`/admin`) |
 
+OpenAI uyumlu sağlayıcılarda isteğe bağlı iki tablo vardır: `headers` sabit başlık değerleri, `headers_env` ise başlık adı → ortam değişkeni adı eşlemesi (sırlar yalnız buradan gelir). Ortam değişkeni her istekte okunur; boşsa başlık gönderilmez. Ek başlıklar standart `Authorization` başlığından sonra eklenir ve onu geçersiz kılabilir. Portkey önünde kullanımda sağlayıcı anahtarı `api_key_env` ile, Portkey anahtarı `headers_env` içinde `x-portkey-api-key` ile verilir. `Content-Type`, `Content-Length`, `Host`, `Accept` ve `Transfer-Encoding` ayarlanamaz. Başlık değerleri log, istek kaydı ve panele yazılmaz; upstream hata metnindeki gizli değerler `[redacted]` ile değiştirilir.
+
 ## Teknik tercihler
 
 
