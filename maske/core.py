@@ -19,7 +19,7 @@ from .notice import notice
 from .policy import BLOCK, UNSCANNED, PolicyStore
 from .providers import Provider, UpstreamError, build_providers, text_of
 from .recognizers import detect
-from .storage import Storage, iso, utc_now
+from .storage import BaseStorage, iso, open_storage, utc_now
 
 LOG_MIN_SCORE = 0.4  # logs are masked more aggressively than traffic
 
@@ -92,10 +92,10 @@ def _embedding_slots(body: dict) -> _TextSlots:
 
 class Gateway:
     def __init__(self, config: Config, policy_store: PolicyStore | None = None,
-                 storage: Storage | None = None, providers: dict[str, Provider] | None = None):
+                 storage: BaseStorage | None = None, providers: dict[str, Provider] | None = None):
         self.config = config
         self.policies = policy_store or PolicyStore(config.policy_path, config.model_locations)
-        self.storage = storage or Storage(config.db_path, config.retention_days)
+        self.storage = storage if storage is not None else open_storage(config)
         self.providers = providers if providers is not None else build_providers(config.providers)
         self._sleep = time.sleep
 

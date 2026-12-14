@@ -23,6 +23,8 @@ ve anahtarı değiştirerek Gateway'e bağlanır.
 ## Gereksinimler
 
 - Python 3.11 ya da üstü. Çekirdek yalnız standart kütüphaneyi kullanır; kurulacak paket yoktur.
+- PostgreSQL kaydı isteğe bağlıdır: yalnız PostgreSQL seçildiğinde `pg8000` gerekir
+  (`pip install pg8000`). Varsayılan SQLite yolu bu paketi yüklemez.
 - Claude kullanılacaksa `anthropic` paketi (resmi SDK): `pip install anthropic`.
 - Yerel model için Ollama ya da OpenAI uyumlu başka bir sunucu (vLLM gibi).
 
@@ -122,11 +124,33 @@ Birden çok veri sınıfı bulunursa en sıkı karar geçerlidir: `block` > `rou
 
 ## Kayıt, panel ve dışa aktarım
 
-- Kayıt SQLite dosyasındadır (`[storage] path`). İçerik, politikadan bağımsız olarak bulunan tüm kişisel veriler
+- Varsayılan kayıt SQLite dosyasındadır (`[storage] path`). İçerik, politikadan bağımsız olarak bulunan tüm kişisel veriler
   maskelenerek saklanır; `store_content = "none"` ile içerik hiç saklanmaz.
 - Saklama süresi `retention_days`. Daha eski satırlar saatte bir ve `purge` komutuyla silinir.
 - Panel `/admin`; CSV dışa aktarım `/admin/export.csv?since=2026-11-01` ya da
   `python3 -m maske export --config config/gateway.toml --out kayit.csv`.
+
+PostgreSQL kullanmak için önce isteğe bağlı sürücüyü kurun:
+
+```bash
+pip install pg8000
+export MASKE_POSTGRES_DSN='postgresql://user:password@host:5432/dbname?sslmode=verify-full'
+```
+
+Yapılandırmada backend'i ve DSN'i taşıyan ortam değişkeninin **adını** belirtin; DSN'i TOML dosyasına koymayın:
+
+```toml
+[storage]
+backend = "postgres"
+dsn_env = "MASKE_POSTGRES_DSN"
+retention_days = 90
+store_content = "masked"
+```
+
+`sslmode` yoksa veya `disable` ise TLS kullanılmaz; `require` sertifikayı doğrulamadan TLS kullanır;
+`verify-full` sertifikayı ve sunucu adını doğrular. Kullanıcı adı/paroladaki URL özel karakterlerini yüzde kodlayın.
+`pg8000` BSD-3-Clause lisanslıdır; isteğe bağlı bağımlılıkları `scramp` (MIT-0), `asn1crypto` (MIT),
+`python-dateutil` (BSD-3-Clause) ve `tzdata` (Apache-2.0) lisanslıdır. SQLite varsayılanında hiçbiri kurulmaz.
 
 ## Komutlar
 

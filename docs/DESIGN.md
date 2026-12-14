@@ -34,7 +34,7 @@ Kodda karşılığı: `maske/core.py` (akış), `recognizers.py` (2), `policy.py
 | Politika | Veri sınıfı × model konumu → karar; uygulamaya özel kurallar; yeniden başlatmadan yükleme | Var; dosya biçimi YAML yerine TOML (bkz. Kararlar) |
 | Maskeleme | Geri çevrilebilir yer tutucular; aynı değer aynı yer tutucu; eşleşme tablosu istek bitince silinir; akışta bölünen yer tutucular da geri çevrilir | Var |
 | Yönlendirme | Yerel model (Ollama, OpenAI uyumlu API) ve dış sağlayıcı (Claude, resmi SDK ile; ya da OpenAI uyumlu herhangi bir servis) | Var |
-| Kayıt | İlişkisel veritabanı; maskeli içerik; saklama süresi; CSV dışa aktarım | Var; MVP'de SQLite (bkz. Kararlar) |
+| Kayıt | İlişkisel veritabanı; maskeli içerik; saklama süresi; CSV dışa aktarım | Var; varsayılan SQLite, isteğe bağlı PostgreSQL |
 | md. 50 | Sohbet penceresi için "AI asistanı" etiketi ve ilk mesaj metni (TR, EN); politikada açıksa ilk yanıta bildirim | Var; metinler hukukçu kontrolü bekliyor |
 | Panel | İstek sayısı, engellenen istek, model dağılımı, bulunan kişisel veri türleri, uygulamalar, gecikme | Var (`/admin`) |
 
@@ -56,7 +56,7 @@ ilk parça gönderildikten sonra hata oluşursa istek başka modele taşınmaz.
 | Proxy çekirdeği | A: açık kaynak LLM proxy'si (ör. LiteLLM) | **B: kendi ince servisimiz**, Python standart kütüphanesiyle | MVP'de iki sağlayıcı türü yetiyor (OpenAI uyumlu ve Claude); üçüncü taraf çekirdek, bağımlılık zinciri ve tedarik zinciri riski getirir; bağımlılıksız çekirdek internetsiz kuruluma kolay taşınır | Sağlayıcılar `providers.py`'de tek arayüzün arkasında; bir proxy kütüphanesi bu arayüzün arkasına yeni bir sağlayıcı türü olarak eklenebilir |
 | Kişisel veri tespiti | A: Presidio çatısı ve Türkçe tanıyıcılar | **B: yalnız kendi tanıyıcılarımız** | Presidio, ad ve adres için ağır bir NLP modeli ister; MVP'de ad-soyad zaten düşük güvenle işaretli. Türkçe kontrol haneli tanıyıcılar bizim farkımız ve Presidio'suz da çalışıyor | `recognizers.detect()` tek giriş noktası; model tabanlı ad/adres tanıyıcısı aynı `Entity` biçimiyle eklenir |
 | Yerel model sunumu | MVP'de Ollama | **Ollama**, OpenAI uyumlu API üzerinden | Kod bağımlılığı yok: Gateway Ollama'yla HTTP üzerinden konuşur. Aynı sağlayıcı vLLM için de çalışır | — |
-| Veritabanı | PostgreSQL | **MVP'de SQLite** | Kurulum adımı yok, M4 ("temiz makinede kurulur") kolaylaşır. Şema düz SQL tipleriyle yazıldı | `storage.py` tek modül; PostgreSQL sürümü sonraki adım |
+| Veritabanı | PostgreSQL | **Varsayılan SQLite, isteğe bağlı PostgreSQL** | SQLite kurulum adımı gerektirmez; PostgreSQL seçilirse sürücü yalnız o zaman yüklenir. İki backend ortak kayıt ve dışa aktarım davranışını kullanır | `storage.py` içindeki backend seçimi |
 | Politika dosyası | YAML | **TOML** | Python 3.11+ TOML okuyucuyu standart kütüphanede taşıyor; YAML için ek paket gerekirdi | `policy.py` içindeki `load_policy` |
 | HTTP sunucusu | (belirtilmemiş) | Standart kütüphane `ThreadingHTTPServer` | Bağımlılıksız; MVP yükü için yeterli | Üretimde TLS ters vekilinin arkasında çalışır; yük artarsa ASGI sunucusuna taşınır |
 
@@ -66,9 +66,12 @@ ilk parça gönderildikten sonra hata oluşursa istek başka modele taşınmaz.
 | --- | --- | --- | --- | --- |
 | Python ≥ 3.11 | Evet | PSF | `tomllib` 3.11'de geldi; testler 3.11, 3.13 ve 3.14'te geçti | — |
 | `anthropic` (resmi Python SDK) | Yalnız Claude sağlayıcısı tanımlıysa; kod onu yalnız o zaman yükler | Apache-2.0 (paket üst verisi, 2.12.0 sürümünde kontrol edildi) | Claude API'si için Anthropic'in resmi istemcisi; yeniden deneme, hata türleri ve akış ayrıştırmasını o sağlar | Ham HTTP (urllib): bağımlılık olmazdı ama API değişikliklerini elle izlemek gerekirdi |
+| `pg8000` | Yalnız `[storage] backend = "postgres"` ise; `pip install pg8000` | BSD-3-Clause; bağımlılıkları: `scramp` (MIT-0), `asn1crypto` (MIT), `python-dateutil` (BSD-3-Clause), `tzdata` (Apache-2.0) | Saf Python PostgreSQL sürücüsü; SQLite varsayılanında kurulmaz | SQLite |
 | Ollama (harici sunucu, kod bağımlılığı değil) | Yerel model için önerilen | MIT (Arch paketi 0.40.7 lisans dosyası) | Kolay kurulum | vLLM (internetsiz kurulum için önerilen), llama.cpp sunucusu |
 
-Testler ve örnek istemci yalnız standart kütüphaneyi kullanır.
+PostgreSQL için DSN, `[storage].dsn_env` ile belirtilen ortam değişkeninden okunur; DSN yapılandırma dosyasına
+yazılmaz. `sslmode` yoksa veya `disable` ise TLS kullanılmaz; `require` sertifikayı doğrulamadan TLS kullanır;
+`verify-full` sertifikayı ve sunucu adını doğrular. Testler ve örnek istemci yalnız standart kütüphaneyi kullanır.
 
 ## Kapsam dışı (MVP)
 

@@ -75,6 +75,8 @@ class Config:
     models: dict[str, ModelConfig]
     apps: dict[str, AppConfig]
     base_dir: str = "."
+    storage_backend: str = "sqlite"
+    storage_dsn_env: str = "MASKE_POSTGRES_DSN"
 
     @property
     def model_locations(self) -> dict[str, str]:
@@ -219,6 +221,14 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
     store_content = storage.get("store_content", "masked")
     if store_content not in ("masked", "none"):
         raise ConfigError("storage.store_content: expected 'masked' or 'none'")
+    storage_backend = storage.get("backend", "sqlite")
+    if storage_backend not in ("sqlite", "postgres"):
+        raise ConfigError("storage.backend: expected 'sqlite' or 'postgres'")
+    storage_dsn_env = storage.get("dsn_env", "MASKE_POSTGRES_DSN")
+    if storage_backend == "postgres" and (
+        not isinstance(storage_dsn_env, str) or not storage_dsn_env.strip()
+    ):
+        raise ConfigError("storage.dsn_env: must be a non-empty environment variable name for postgres")
 
     return Config(
         host=server.get("host", "127.0.0.1"),
@@ -232,6 +242,8 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
         providers=providers,
         models=models,
         apps=apps,
+        storage_backend=storage_backend,
+        storage_dsn_env=storage_dsn_env,
         base_dir=base_dir,
     )
 

@@ -207,6 +207,7 @@ def render_dashboard(gateway: Gateway) -> str:
     median = total["gateway_ms_median"]
     policy = gateway.policies.get()
     policy_error = gateway.policies.last_error
+    storage_location = "PostgreSQL" if gateway.config.storage_backend == "postgres" else gateway.config.db_path
     cards = [
         ("Toplam istek", total["total"]),
         ("Son 24 saat", day["total"]),
@@ -243,7 +244,7 @@ a {{ color:var(--accent); }}
 </style></head><body><main>
 <h1>Gateway paneli</h1>
 <div class="meta">Politika sürümü: {html.escape(policy.version)} · Kayıt saklama: {gateway.config.retention_days} gün ·
-İçerik: {"maskeli" if gateway.config.store_content == "masked" else "saklanmıyor"}</div>
+Kayıt: {html.escape(storage_location)} · İçerik: {"maskeli" if gateway.config.store_content == "masked" else "saklanmıyor"}</div>
 {warn}
 <div class="cards">{card_html}</div>
 <div class="grid">

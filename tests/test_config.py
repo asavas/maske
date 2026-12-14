@@ -129,5 +129,26 @@ class ModelFallbackConfigTest(unittest.TestCase):
                     parse_config(raw)
 
 
+class StorageConfigTest(unittest.TestCase):
+    def test_sqlite_is_the_default_backend(self):
+        config = parse_config({})
+        self.assertEqual(config.storage_backend, "sqlite")
+        self.assertEqual(config.storage_dsn_env, "MASKE_POSTGRES_DSN")
+
+    def test_accepts_postgres_backend_and_custom_dsn_env_name(self):
+        config = parse_config({"storage": {"backend": "postgres", "dsn_env": "DATABASE_DSN"}})
+        self.assertEqual(config.storage_backend, "postgres")
+        self.assertEqual(config.storage_dsn_env, "DATABASE_DSN")
+
+    def test_rejects_unknown_backend(self):
+        with self.assertRaisesRegex(ConfigError, "storage.backend"):
+            parse_config({"storage": {"backend": "mysql"}})
+
+    def test_postgres_requires_non_empty_dsn_env(self):
+        for value in ("", "  ", None, 42):
+            with self.subTest(value=value), self.assertRaisesRegex(ConfigError, "storage.dsn_env"):
+                parse_config({"storage": {"backend": "postgres", "dsn_env": value}})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,9 +10,15 @@ port = 8080
 max_body_bytes = 10485760
 
 [storage]
+backend = "sqlite"           # "sqlite" or optional "postgres"
 path = "../data/gateway.sqlite3"
 retention_days = 90         # rows older than this are deleted hourly and by 'purge'
 store_content = "masked"    # "masked": content stored with all personal data masked; "none": metadata only
+# PostgreSQL is optional; install pg8000 before selecting it.
+# backend = "postgres"
+# dsn_env = "MASKE_POSTGRES_DSN"  # environment variable name; keep the DSN out of this file
+# Export a DSN such as postgresql://user:password@host:5432/dbname?sslmode=verify-full.
+# sslmode may be disable, require, or verify-full; omit it to use the default without SSL.
 
 [policy]
 path = "policy.example.toml"  # re-read automatically when the file changes

@@ -20,8 +20,9 @@ def cmd_serve(args) -> int:
     server = make_server(gateway, args.host, args.port)
     stop_retention = start_retention_job(gateway)
     host, port = server.server_address[:2]
+    log_location = "PostgreSQL" if config.storage_backend == "postgres" else config.db_path
     print(f"Maske {__version__} listening on http://{host}:{port} "
-          f"(policy: {config.policy_path}, log: {config.db_path})", flush=True)
+          f"(policy: {config.policy_path}, log: {log_location})", flush=True)
 
     def shutdown(*_):
         raise KeyboardInterrupt
@@ -87,10 +88,10 @@ def cmd_evaluate(args) -> int:
 
 def _storage(config_path: str):
     from .config import load_config
-    from .storage import Storage
+    from .storage import open_storage
 
     config = load_config(config_path)
-    return Storage(config.db_path, config.retention_days)
+    return open_storage(config)
 
 
 def cmd_export(args) -> int:
