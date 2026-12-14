@@ -1,5 +1,7 @@
 # Maske (MVP)
 
+[![tests](https://github.com/asavas/maske/actions/workflows/tests.yml/badge.svg)](https://github.com/asavas/maske/actions/workflows/tests.yml)
+
 OpenAI-compatible LLM gateway that masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, plate),
 routes requests by policy to local or external models and keeps a masked audit log. Python standard library only.
 Documentation is in Turkish.
