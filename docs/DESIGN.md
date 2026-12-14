@@ -40,6 +40,14 @@ Kodda karşılığı: `maske/core.py` (akış), `recognizers.py` (2), `policy.py
 
 OpenAI uyumlu sağlayıcılarda isteğe bağlı iki tablo vardır: `headers` sabit başlık değerleri, `headers_env` ise başlık adı → ortam değişkeni adı eşlemesi (sırlar yalnız buradan gelir). Ortam değişkeni her istekte okunur; boşsa başlık gönderilmez. Ek başlıklar standart `Authorization` başlığından sonra eklenir ve onu geçersiz kılabilir. Portkey önünde kullanımda sağlayıcı anahtarı `api_key_env` ile, Portkey anahtarı `headers_env` içinde `x-portkey-api-key` ile verilir. `Content-Type`, `Content-Length`, `Host`, `Accept` ve `Transfer-Encoding` ayarlanamaz. Başlık değerleri log, istek kaydı ve panele yazılmaz; upstream hata metnindeki gizli değerler `[redacted]` ile değiştirilir.
 
+### Model yeniden denemeleri ve yedekler
+
+Model başına `retries` (0–5), `retry_backoff_ms` ve sıralı `fallbacks` tanımlanabilir. 429, sunucu ve bağlantı hataları
+yeniden denenir; diğer 4xx hataları yeniden denenmez ve yedeğe geçiş başlatmaz. Her yedek kendi yeniden deneme sayısını
+kullanır, fakat kendi yedek listesi zincire eklenmez. Yedek aynı `location` ve `kind` değerlerine sahip olmalıdır:
+KVKK gereği verinin yerelde kalması kararı yedekle aşılamaz; maskeleme kararı da konuma göre verilir. Akışlı yanıtta
+ilk parça gönderildikten sonra hata oluşursa istek başka modele taşınmaz.
+
 ## Teknik tercihler
 
 

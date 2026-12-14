@@ -92,8 +92,18 @@ Yanıt başlıkları:
 | `X-Gateway-Entities` | Bulunan veri türleri ve sayıları, ör. `IBAN=1,TCKN=2` |
 | `X-Gateway-Request-Id` | Kayıttaki satırın kimliği |
 | `X-Gateway-AI-Notice` | `1`: yanıtın başına AI bildirimi eklendi |
+| `X-Gateway-Fallback` | Yedek model yanıt verdiyse ilk hedef model |
 
 Engellenen istek `403` ve `"type": "policy_blocked"` döner; model çağrılmaz.
+
+### Model yeniden denemeleri ve yedekler
+
+`[models.<ad>]` içinde `retries` aynı modeldeki ek deneme sayısını (0–5), `retry_backoff_ms` doğrusal beklemeyi,
+`fallbacks` ise sırayla kullanılacak model adlarını belirler. 429, sunucu hataları ve bağlantı hataları yeniden denenir;
+diğer 4xx hatalarında yedeğe geçilmez. Her yedek kendi `retries` değerini kullanır, ancak yedeklerin `fallbacks`
+listeleri zincirlenmez. Yedek aynı `location` ve `kind` değerlerine sahip olmalıdır: KVKK kapsamında veri yerelde
+kalacaksa yedek bunu dışarı çıkaramaz; maskeleme kararı da konuma bağlıdır. Akışlı yanıtta ilk parça gönderildikten sonra
+hata olursa başka modele geçilmez.
 
 ## Politika
 

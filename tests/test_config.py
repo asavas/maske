@@ -1,3 +1,4 @@
+import copy
 import unittest
 
 from maske.config import ConfigError, parse_config
@@ -69,6 +70,63 @@ class ProviderHeadersConfigTest(unittest.TestCase):
                 "type": "openai_compatible", "base_url": "http://localhost",
                 "headers": ["x-test", "value"],
             }))
+
+
+class ModelFallbackConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.raw = {
+            "providers": {"test": {"type": "mock"}},
+            "models": {
+                "primary": {"provider": "test", "location": "external"},
+                "backup": {"provider": "test", "location": "external"},
+            },
+        }
+
+    def test_accepts_valid_fallback_and_retry_values(self):
+        self.raw["models"]["primary"].update({
+            "fallbacks": ["backup"], "retries": 2, "retry_backoff_ms": 0,
+        })
+        config = parse_config(self.raw)
+        self.assertEqual(config.models["primary"].fallbacks, ["backup"])
+        self.assertEqual(config.models["primary"].retries, 2)
+        self.assertEqual(config.models["primary"].retry_backoff_ms, 0)
+
+    def test_rejects_unknown_self_and_duplicate_fallbacks(self):
+        for fallbacks in (["missing"], ["primary"], ["backup", "backup"]):
+            with self.subTest(fallbacks=fallbacks):
+                raw = copy.deepcopy(self.raw)
+                raw["models"]["primary"]["fallbacks"] = fallbacks
+                with self.assertRaises(ConfigError):
+                    parse_config(raw)
+
+    def test_rejects_fallback_with_different_location_or_kind(self):
+        self.raw["models"]["primary"]["fallbacks"] = ["backup"]
+        self.raw["models"]["backup"]["location"] = "local"
+        with self.assertRaisesRegex(ConfigError, "same location and kind"):
+            parse_config(self.raw)
+
+        self.raw["models"]["backup"]["location"] = "external"
+        self.raw["models"]["backup"]["kind"] = "embeddings"
+        with self.assertRaisesRegex(ConfigError, "same location and kind"):
+            parse_config(self.raw)
+
+    def test_rejects_invalid_retry_ranges_and_types(self):
+        for key, value in (("retries", -1), ("retries", 6), ("retries", True),
+                           ("retry_backoff_ms", -1), ("retry_backoff_ms", 60001),
+                           ("retry_backoff_ms", 1.5)):
+            with self.subTest(key=key, value=value):
+                raw = copy.deepcopy(self.raw)
+                raw["models"]["primary"][key] = value
+                with self.assertRaises(ConfigError):
+                    parse_config(raw)
+
+    def test_fallbacks_must_be_a_string_list(self):
+        for fallbacks in ("backup", [1], {"name": "backup"}):
+            with self.subTest(fallbacks=fallbacks):
+                raw = copy.deepcopy(self.raw)
+                raw["models"]["primary"]["fallbacks"] = fallbacks
+                with self.assertRaises(ConfigError):
+                    parse_config(raw)
 
 
 if __name__ == "__main__":

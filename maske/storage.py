@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS requests (
     completion_tokens INTEGER,
     latency_total_ms REAL,
     latency_gateway_ms REAL,
-    policy_version TEXT
+    policy_version TEXT,
+    attempts TEXT
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests (ts);
 """
@@ -48,7 +49,7 @@ COLUMNS = (
     "id", "ts", "app", "user_id", "endpoint", "requested_model", "routed_model", "location",
     "decision", "reasons", "entities", "status", "error", "stream", "request_masked",
     "response_masked", "prompt_tokens", "completion_tokens", "latency_total_ms",
-    "latency_gateway_ms", "policy_version",
+    "latency_gateway_ms", "policy_version", "attempts",
 )
 
 _STOP = object()
@@ -70,6 +71,10 @@ class Storage:
         self.retention_days = retention_days
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.executescript(SCHEMA)
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(requests)")}
+        if "attempts" not in columns:
+            self._conn.execute("ALTER TABLE requests ADD COLUMN attempts TEXT")
+            self._conn.commit()
         self._conn.execute("PRAGMA journal_mode=WAL" if path != ":memory:" else "PRAGMA journal_mode=MEMORY")
         self._lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue()
@@ -92,7 +97,7 @@ class Storage:
                     continue
                 row = dict.fromkeys(COLUMNS)
                 row.update({k: v for k, v in item.items() if k in row})
-                for key in ("reasons", "entities"):
+                for key in ("reasons", "entities", "attempts"):
                     if row[key] is not None and not isinstance(row[key], str):
                         row[key] = json.dumps(row[key], ensure_ascii=False, sort_keys=True)
                 with self._lock:

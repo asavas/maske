@@ -4,10 +4,11 @@ import io
 import json
 import os
 import sqlite3
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from helpers import ADMIN_KEY, APP_KEY, HR_KEY, GatewayFixture, stream_text
+from helpers import ADMIN_KEY, APP_KEY, HR_KEY, POLICY, GatewayFixture, stream_text, valid_tckns_in
 
 TCKN = "10000000146"
 IBAN = "TR33 0006 1005 1978 6457 8413 26"
@@ -142,6 +143,7 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(status, 200)
         rows = list(csv.DictReader(io.StringIO(data.decode())))
         self.assertTrue(any(r["decision"] == "block" and r["app"] == "hr" for r in rows))
+        self.assertIn("attempts", rows[0])
         self.assertNotIn(TCKN, data.decode())
 
     def test_admin_requires_key(self):
@@ -263,6 +265,170 @@ class StoreNothingTest(unittest.TestCase):
             self.assertEqual(row["decision"], "allow")
         finally:
             gw.close()
+
+
+class ModelFallbackTest(unittest.TestCase):
+    def setUp(self):
+        self.gw = GatewayFixture(
+            extra_models={
+                "external-2": {"provider": "ext", "upstream_model": "ext-model-2", "location": "external"},
+                "external-embed-2": {"provider": "ext", "upstream_model": "ext-embed-2",
+                                     "location": "external", "kind": "embeddings"},
+            },
+            model_overrides={"external": {"fallbacks": ["external-2"]}},
+        )
+
+    def tearDown(self):
+        self.gw.close()
+
+    def _last_log(self):
+        self.gw.storage.flush()
+        return self.gw.storage.rows()[-1]
+
+    def test_chat_falls_back_and_records_attempts(self):
+        self.gw.config.models["external"].upstream_model = "fail"
+        status, headers, data = self.gw.chat("hello")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["model"], "external-2")
+        self.assertEqual(headers["X-Gateway-Model"], "external-2")
+        self.assertEqual(headers["X-Gateway-Fallback"], "external")
+        row = self._last_log()
+        self.assertEqual(row["routed_model"], "external-2")
+        attempts = json.loads(row["attempts"])
+        self.assertEqual([(a["model"], a["status"]) for a in attempts], [("external", 500), ("external-2", 200)])
+        self.assertEqual(row["requested_model"], "external")
+        self.assertTrue(attempts[0]["error"])
+        self.assertIsNone(attempts[1]["error"])
+
+    def test_stream_falls_back_before_first_chunk(self):
+        self.gw.config.models["external"].upstream_model = "fail"
+        status, headers, stream = self.gw.chat("hello", stream=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Gateway-Model"], "external-2")
+        self.assertEqual(headers["X-Gateway-Fallback"], "external")
+        self.assertIn('"model": "external-2"', stream)
+        self.assertEqual([attempt["status"] for attempt in json.loads(self._last_log()["attempts"])], [500, 200])
+
+    def test_stream_error_after_first_chunk_does_not_fall_back(self):
+        from maske.providers import UpstreamError
+
+        calls = []
+
+        class PartialProvider:
+            def chat_stream(self, body, upstream_model):
+                calls.append(upstream_model)
+                yield {"choices": [{"index": 0, "delta": {"content": "partial"}, "finish_reason": None}]}
+                raise UpstreamError(503, "stream interrupted")
+
+        self.gw.gateway.providers["ext"] = PartialProvider()
+        status, headers, stream = self.gw.chat("hello", stream=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Gateway-Model"], "external")
+        self.assertNotIn("X-Gateway-Fallback", headers)
+        self.assertEqual(calls, ["ext-model"])
+        self.assertIn("stream interrupted", stream)
+        self.assertEqual(self._last_log()["status"], 503)
+        self.assertEqual([attempt["status"] for attempt in json.loads(self._last_log()["attempts"])], [503])
+
+    def test_retries_primary_before_fallback_and_sleeps_linearly(self):
+        self.gw.config.models["external"].upstream_model = "fail-twice"
+        self.gw.config.models["external"].retries = 2
+        sleeps = []
+        self.gw.gateway._sleep = sleeps.append
+        status, headers, data = self.gw.chat("hello")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["model"], "external")
+        self.assertEqual(headers.get("X-Gateway-Fallback"), None)
+        self.assertEqual(sleeps, [0.2, 0.4])
+        row = self._last_log()
+        attempts = json.loads(row["attempts"])
+        self.assertEqual([attempt["status"] for attempt in attempts], [500, 500, 200])
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(row["routed_model"], "external")
+
+    def test_bad_request_is_not_retried_or_fallen_back(self):
+        self.gw.config.models["external"].upstream_model = "bad-request"
+        self.gw.config.models["external"].retries = 2
+        status, _, data = self.gw.chat("hello")
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["type"], "upstream_error")
+        row = self._last_log()
+        self.assertEqual(len(json.loads(row["attempts"])), 1)
+        self.assertEqual(row["routed_model"], "external")
+        self.assertEqual(len(self.gw.openai_received), 1)
+
+    def test_rate_limit_is_retried(self):
+        self.gw.config.models["external"].upstream_model = "rate-limit-once"
+        self.gw.config.models["external"].retries = 1
+        sleeps = []
+        self.gw.gateway._sleep = sleeps.append
+        status, _, data = self.gw.chat("hello")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["model"], "external")
+        self.assertEqual(sleeps, [0.2])
+        self.assertEqual([attempt["status"] for attempt in json.loads(self._last_log()["attempts"])], [429, 200])
+
+    def test_final_failure_returns_last_status_and_records_all_attempts(self):
+        self.gw.config.models["external"].upstream_model = "fail"
+        self.gw.config.models["external"].retries = 1
+        self.gw.config.models["external-2"].upstream_model = "bad-request"
+        status, _, data = self.gw.chat("hello")
+        self.assertEqual(status, 400)
+        self.assertEqual(data["error"]["type"], "upstream_error")
+        attempts = json.loads(self._last_log()["attempts"])
+        self.assertEqual([attempt["model"] for attempt in attempts], ["external", "external", "external-2"])
+        self.assertEqual([attempt["status"] for attempt in attempts], [500, 500, 400])
+
+    def test_embeddings_fall_back(self):
+        self.gw.config.models["external-embed"].fallbacks = ["external-embed-2"]
+        self.gw.config.models["external-embed"].upstream_model = "fail"
+        status, headers, data = self.gw.request(
+            "POST", "/v1/embeddings", {"model": "external-embed", "input": "hello"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["model"], "external-embed-2")
+        self.assertEqual(headers["X-Gateway-Fallback"], "external-embed")
+        self.assertEqual(self._last_log()["routed_model"], "external-embed-2")
+
+    def test_tckn_is_masked_in_each_fallback_request(self):
+        policy_text = POLICY.replace('external = "route_local"', 'external = "mask"')
+        gw = GatewayFixture(
+            policy_text=policy_text,
+            extra_models={
+                "external-2": {"provider": "ext", "upstream_model": "ext-model-2", "location": "external"},
+            },
+            model_overrides={"external": {"upstream_model": "fail", "fallbacks": ["external-2"]}},
+        )
+        try:
+            status, _, data = gw.chat(f"TC {TCKN}")
+            self.assertEqual(status, 200)
+            self.assertEqual(data["model"], "external-2")
+            self.assertEqual(len(gw.openai_received), 2)
+            for record in gw.openai_received:
+                self.assertEqual(valid_tckns_in(record["body"]["messages"][-1]["content"]), [])
+        finally:
+            gw.close()
+
+    def test_successful_attempts_are_in_legacy_schema_after_migration(self):
+        from maske.storage import SCHEMA, Storage
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "legacy.sqlite3")
+            legacy_schema = SCHEMA.replace("    attempts TEXT,\n", "")
+            connection = sqlite3.connect(path)
+            connection.executescript(legacy_schema)
+            connection.close()
+            storage = Storage(path)
+            try:
+                columns = {row[1] for row in storage._conn.execute("PRAGMA table_info(requests)")}
+                self.assertIn("attempts", columns)
+                storage.log({"id": "legacy", "ts": "2026-01-01T00:00:00+00:00", "app": "app",
+                             "endpoint": "chat", "decision": "allow", "status": 200,
+                             "attempts": [{"model": "external", "status": 200, "error": None, "ms": 1.0}]})
+                storage.flush()
+                self.assertEqual(json.loads(storage.rows()[0]["attempts"])[0]["model"], "external")
+            finally:
+                storage.close()
 
 
 try:

@@ -73,6 +73,17 @@ kind = "embeddings"
 provider = "anthropic"
 upstream_model = "claude-opus-5-5"
 location = "external"
+# Optional per-model retries and ordered fallbacks. Fallbacks must share the same location and kind.
+# The primary model's list is used; fallback models' own fallback lists are not chained.
+# Each fallback uses its own retries value.
+# retries = 1
+# retry_backoff_ms = 200
+# fallbacks = ["claude-backup"]
+
+# [models.claude-backup]
+# provider = "anthropic"
+# upstream_model = "claude-sonnet-5-5"
+# location = "external"
 
 # --- applications -------------------------------------------------------------
 

@@ -106,14 +106,20 @@ class OpenAIStub(_StubBase):
 
     def do_POST(self):
         body = self._body()
+        model = body.get("model")
+        status = {"fail": 500, "rate-limit": 429, "bad-request": 400}.get(model)
+        if model == "fail-twice" and sum(r["body"].get("model") == model for r in self.received) <= 2:
+            status = 500
+        if model == "rate-limit-once" and sum(r["body"].get("model") == model for r in self.received) == 1:
+            status = 429
+        if status:
+            self._json({"error": {"message": f"upstream failure {status}"}}, status=status)
+            return
         if self.path.endswith("/embeddings"):
             inputs = body["input"] if isinstance(body["input"], list) else [body["input"]]
             self._json({"object": "list", "model": body["model"],
                         "data": [{"object": "embedding", "index": i, "embedding": [0.1, 0.2]} for i in range(len(inputs))],
                         "usage": {"prompt_tokens": 3, "total_tokens": 3}})
-            return
-        if body.get("model") == "fail":
-            self._json({"error": {"message": "boom"}}, status=500)
             return
         text = "Echo: " + last_user_text(body)
         if not body.get("stream"):
@@ -180,7 +186,7 @@ class GatewayFixture:
     def __init__(self, policy_text: str = POLICY, with_anthropic: bool = False, store_content: str = "masked",
                  anthropic_options: dict | None = None, openai_headers: dict | None = None,
                  openai_headers_env: dict | None = None, extra_providers: dict | None = None,
-                 extra_models: dict | None = None):
+                 extra_models: dict | None = None, model_overrides: dict | None = None):
         self.tmp = tempfile.TemporaryDirectory()
         self.policy_path = os.path.join(self.tmp.name, "policy.toml")
         with open(self.policy_path, "w") as f:
@@ -218,6 +224,10 @@ class GatewayFixture:
         for name in (extra_models or {}):
             if name in raw["models"]:
                 raise ValueError(f"extra model {name!r} conflicts with a fixture model")
+        for name, options in (model_overrides or {}).items():
+            if name not in raw["models"]:
+                raise ValueError(f"model override {name!r} does not match a fixture model")
+            raw["models"][name].update(options)
         raw["providers"].update(extra_providers or {})
         raw["models"].update(extra_models or {})
         if with_anthropic:

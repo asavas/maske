@@ -97,6 +97,7 @@ class Gateway:
         self.policies = policy_store or PolicyStore(config.policy_path, config.model_locations)
         self.storage = storage or Storage(config.db_path, config.retention_days)
         self.providers = providers if providers is not None else build_providers(config.providers)
+        self._sleep = time.sleep
 
     # ------------------------------------------------------------------ helpers
 
@@ -136,6 +137,47 @@ class Gateway:
             return GatewayResponse(403, body=error_body(f"app {app.name!r} may not use model {model!r}",
                                                        "permission_error", "model_not_allowed"))
         return None
+
+    def _run_models(self, model_name: str, operation, *, stream: bool = False):
+        attempts: list[dict] = []
+        last_error = None
+        primary = self.config.models[model_name]
+        for candidate_name in [model_name, *primary.fallbacks]:
+            target = self.config.models[candidate_name]
+            for retry in range(target.retries + 1):
+                started = time.perf_counter()
+                try:
+                    result = operation(target)
+                    if stream:
+                        upstream = iter(result)
+                        first = next(upstream, None)
+                        result = (upstream, first)
+                    attempts.append({"model": candidate_name, "status": 200, "error": None, "ms": _ms(started)})
+                    return target, result, attempts, None
+                except UpstreamError as exc:
+                    last_error = exc
+                    retryable = exc.status == 429 or exc.status >= 500
+                    attempts.append({
+                        "model": candidate_name,
+                        "status": exc.status,
+                        "error": mask_for_log(exc.message, LOG_MIN_SCORE)[:300],
+                        "ms": _ms(started),
+                    })
+                    if not retryable:
+                        return None, None, attempts, exc
+                    if retry < target.retries:
+                        backoff_ms = target.retry_backoff_ms * (retry + 1)
+                        attempts[-1]["backoff_ms"] = backoff_ms
+                        self._sleep(backoff_ms / 1000)
+                    else:
+                        break
+        return None, None, attempts, last_error
+
+    @staticmethod
+    def _set_serving_model(headers: dict, target, requested_target: str) -> None:
+        headers["X-Gateway-Model"] = target.name
+        if target.name != requested_target:
+            headers["X-Gateway-Fallback"] = requested_target
 
     # ------------------------------------------------------------------ chat
 
@@ -188,25 +230,39 @@ class Gateway:
         if notice_text:
             headers["X-Gateway-AI-Notice"] = "1"
 
-        target = self.config.models[decision.target_model]
-        provider = self.providers[target.provider]
-
         if stream:
-            return self._chat_stream(provider, target, body, masker if unmasker_active else None, notice_text,
-                                     headers, log_base, t0)
+            target, result, attempts, error = self._run_models(
+                decision.target_model,
+                lambda candidate: self.providers[candidate.provider].chat_stream(body, candidate.upstream_model),
+                stream=True,
+            )
+            if error:
+                up_ms = _upstream_ms(attempts)
+                self._log(**log_base, attempts=attempts, status=error.status,
+                          error=mask_for_log(error.message, LOG_MIN_SCORE),
+                          latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
+                return GatewayResponse(error.status if error.status >= 400 else 502, headers,
+                                       error_body(error.message, "upstream_error"))
+            log_base["routed_model"] = target.name
+            self._set_serving_model(headers, target, decision.target_model)
+            return self._chat_stream(target, result[0], result[1], attempts,
+                                     masker if unmasker_active else None, notice_text, headers, log_base, t0)
 
-        t_up = time.perf_counter()
-        try:
-            result = provider.chat(body, target.upstream_model)
-        except UpstreamError as exc:
-            up_ms = _ms(t_up)
-            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
+        target, result, attempts, error = self._run_models(
+            decision.target_model,
+            lambda candidate: self.providers[candidate.provider].chat(body, candidate.upstream_model),
+        )
+        up_ms = _upstream_ms(attempts)
+        if error:
+            self._log(**log_base, attempts=attempts, status=error.status,
+                      error=mask_for_log(error.message, LOG_MIN_SCORE),
                       latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
-            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
-                                   error_body(exc.message, "upstream_error"))
-        up_ms = _ms(t_up)
+            return GatewayResponse(error.status if error.status >= 400 else 502, headers,
+                                   error_body(error.message, "upstream_error"))
 
-        result["model"] = decision.target_model
+        log_base["routed_model"] = target.name
+        result["model"] = target.name
+        self._set_serving_model(headers, target, decision.target_model)
         for choice in result.get("choices", []):
             message = choice.get("message") or {}
             if unmasker_active:
@@ -222,35 +278,24 @@ class Gateway:
 
         usage = result.get("usage") or {}
         response_text = "\n".join(text_of((c.get("message") or {}).get("content")) for c in result.get("choices", []))
-        self._log(**log_base, status=200, response_masked=mask_for_log(response_text, LOG_MIN_SCORE),
+        self._log(**log_base, attempts=attempts, status=200, response_masked=mask_for_log(response_text, LOG_MIN_SCORE),
                   prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
                   latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
         return GatewayResponse(200, headers, result)
 
-    def _chat_stream(self, provider, target, body, masker, notice_text, headers, log_base, t0) -> GatewayResponse:
-        t_up = time.perf_counter()
-        upstream = iter(provider.chat_stream(body, target.upstream_model))
-        try:
-            first = next(upstream, None)  # surface connection errors as an HTTP status
-        except UpstreamError as exc:
-            up_ms = _ms(t_up)
-            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
-                      latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
-            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
-                                   error_body(exc.message, "upstream_error"))
-        first_wait_ms = _ms(t_up)
-
+    def _chat_stream(self, target, upstream, first, attempts, masker, notice_text, headers, log_base, t0) -> GatewayResponse:
         def events() -> Iterator[bytes]:
             unmaskers: dict[int, StreamUnmasker] = {}
             collected: list[str] = []
             usage: dict = {}
             status, error = 200, None
-            upstream_ms = first_wait_ms
+            upstream_ms = _upstream_ms(attempts)
+            stream_ms = 0.0
             notice_pending = notice_text
             chunk = first
             try:
                 while chunk is not None:
-                    chunk["model"] = log_base["routed_model"]
+                    chunk["model"] = target.name
                     if chunk.get("usage"):
                         usage = chunk["usage"]
                     for choice in chunk.get("choices", []):
@@ -273,22 +318,27 @@ class Gateway:
                     yield _sse(chunk)
                     t_next = time.perf_counter()
                     chunk = next(upstream, None)
-                    upstream_ms += _ms(t_next)
+                    elapsed = _ms(t_next)
+                    upstream_ms += elapsed
+                    stream_ms += elapsed
                 # Anything still buffered (stream ended without finish_reason).
                 tail = "".join(un.flush() for un in unmaskers.values())
                 if tail:
                     collected.append(tail)
-                    yield _sse({"id": "tail", "object": "chat.completion.chunk", "model": log_base["routed_model"],
+                    yield _sse({"id": "tail", "object": "chat.completion.chunk", "model": target.name,
                                 "choices": [{"index": 0, "delta": {"content": tail}, "finish_reason": None}]})
                 yield b"data: [DONE]\n\n"
             except UpstreamError as exc:
                 status, error = exc.status, mask_for_log(exc.message, LOG_MIN_SCORE)
+                attempts[-1]["status"] = exc.status
+                attempts[-1]["error"] = error[:300]
                 yield _sse(error_body(exc.message, "upstream_error"))
             finally:
+                attempts[-1]["ms"] += stream_ms
                 if masker:
                     masker.clear()
                 total = _ms(t0)
-                self._log(**log_base, status=status, error=error,
+                self._log(**log_base, attempts=attempts, status=status, error=error,
                           response_masked=mask_for_log("".join(collected), LOG_MIN_SCORE),
                           prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
                           latency_total_ms=total, latency_gateway_ms=total - upstream_ms)
@@ -330,25 +380,32 @@ class Gateway:
             if to_mask:
                 container[key] = masker.mask(container[key], to_mask)
         masker.clear()  # embeddings are vectors; nothing to unmask
-        target = self.config.models[decision.target_model]
-        t_up = time.perf_counter()
-        try:
-            result = self.providers[target.provider].embeddings(body, target.upstream_model)
-        except UpstreamError as exc:
-            up_ms = _ms(t_up)
-            self._log(**log_base, status=exc.status, error=mask_for_log(exc.message, LOG_MIN_SCORE),
+        target, result, attempts, error = self._run_models(
+            decision.target_model,
+            lambda candidate: self.providers[candidate.provider].embeddings(body, candidate.upstream_model),
+        )
+        up_ms = _upstream_ms(attempts)
+        if error:
+            self._log(**log_base, attempts=attempts, status=error.status,
+                      error=mask_for_log(error.message, LOG_MIN_SCORE),
                       latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
-            return GatewayResponse(exc.status if exc.status >= 400 else 502, headers,
-                                   error_body(exc.message, "upstream_error"))
-        up_ms = _ms(t_up)
-        result["model"] = decision.target_model
+            return GatewayResponse(error.status if error.status >= 400 else 502, headers,
+                                   error_body(error.message, "upstream_error"))
+        log_base["routed_model"] = target.name
+        result["model"] = target.name
+        self._set_serving_model(headers, target, decision.target_model)
         usage = result.get("usage") or {}
-        self._log(**log_base, status=200, prompt_tokens=usage.get("prompt_tokens"),
+        self._log(**log_base, attempts=attempts, status=200, prompt_tokens=usage.get("prompt_tokens"),
                   latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
         return GatewayResponse(200, headers, result)
 
     def close(self) -> None:
         self.storage.close()
+
+
+def _upstream_ms(attempts: list[dict]) -> float:
+    """Time spent on upstream calls, including retry backoff, so gateway latency stays the gateway's own."""
+    return sum(a["ms"] + a.get("backoff_ms", 0) for a in attempts)
 
 
 def _ms(t_start: float) -> float:

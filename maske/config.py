@@ -46,6 +46,9 @@ class ModelConfig:
     upstream_model: str
     location: str  # local or external
     kind: str = "chat"  # chat or embeddings
+    retries: int = 0
+    retry_backoff_ms: int = 200
+    fallbacks: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -173,7 +176,34 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
         kind = m.get("kind", "chat")
         if kind not in ("chat", "embeddings"):
             raise ConfigError(f"models.{name}.kind: expected 'chat' or 'embeddings'")
-        models[name] = ModelConfig(name, m["provider"], m.get("upstream_model", name), m["location"], kind)
+        retries = m.get("retries", 0)
+        if type(retries) is not int or not 0 <= retries <= 5:
+            raise ConfigError(f"models.{name}.retries: expected an integer from 0 to 5")
+        retry_backoff_ms = m.get("retry_backoff_ms", 200)
+        if type(retry_backoff_ms) is not int or not 0 <= retry_backoff_ms <= 60000:
+            raise ConfigError(f"models.{name}.retry_backoff_ms: expected an integer from 0 to 60000")
+        fallbacks = m.get("fallbacks", [])
+        if not isinstance(fallbacks, list) or any(not isinstance(fallback, str) for fallback in fallbacks):
+            raise ConfigError(f"models.{name}.fallbacks: expected a list of model names")
+        models[name] = ModelConfig(
+            name, m["provider"], m.get("upstream_model", name), m["location"], kind,
+            retries, retry_backoff_ms, fallbacks,
+        )
+
+    for name, model in models.items():
+        if len(set(model.fallbacks)) != len(model.fallbacks):
+            raise ConfigError(f"models.{name}.fallbacks: duplicate model name")
+        for fallback_name in model.fallbacks:
+            if fallback_name not in models:
+                raise ConfigError(f"models.{name}.fallbacks: unknown model {fallback_name!r}")
+            if fallback_name == name:
+                raise ConfigError(f"models.{name}.fallbacks: a model cannot be its own fallback")
+            fallback = models[fallback_name]
+            if fallback.location != model.location or fallback.kind != model.kind:
+                raise ConfigError(
+                    f"models.{name}.fallbacks: fallback model must have the same location and kind "
+                    "as the primary model"
+                )
 
     apps: dict[str, AppConfig] = {}
     for name, a in raw.get("apps", {}).items():
