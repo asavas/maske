@@ -1,0 +1,6 @@
+model_list:
+  - model_name: litellm-chat
+    litellm_params:
+      model: openai/maske-e2e
+      api_base: "{{UPSTREAM_BASE_URL}}"
+      api_key: dummy

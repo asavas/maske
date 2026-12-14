@@ -131,6 +131,22 @@ Birden çok veri sınıfı bulunursa en sıkı karar geçerlidir: `block` > `rou
 
 Komutlar depo kök klasöründen `python3 -m maske <komut>` diye çalıştırılır.
 
+## Başka bir gateway'in önünde
+
+Maske'yi bir AI gateway'in önüne koyabilirsiniz: istemci → Maske (maskeleme) →
+gateway → sağlayıcı. Portkey, LiteLLM proxy, agentgateway ve Bifrost için
+bağlayıcı örnekleri `examples/connectors/<ad>/`, Maske tarafı örnekleri ise
+`config/examples/<ad>.toml` altındadır. Uçtan uca testler konteyner çalışma
+ortamı gerektirir:
+
+```bash
+MASKE_E2E=1 python3 -m unittest tests.test_connectors -v
+```
+
+Testlerde dış sistem olarak kullanılan imajlar Maske'ye dahil değildir:
+Portkey MIT, LiteLLM çekirdeği MIT (`enterprise/` ayrı lisanslıdır ve
+kullanılmaz), agentgateway ve Bifrost Apache-2.0 lisanslıdır.
+
 ## MVP sınırları
 
 - Ad-soyad tespiti sözlüğe dayanır ve zayıftır (düşük güvenle işaretli). Adres tespiti yoktur.

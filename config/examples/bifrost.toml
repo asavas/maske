@@ -1,0 +1,9 @@
+[providers.bifrost]
+type = "openai_compatible"
+base_url = "http://127.0.0.1:8080/v1"
+
+[models.bifrost-chat]
+provider = "bifrost"
+upstream_model = "openai/maske-e2e"
+location = "external"
+kind = "chat"

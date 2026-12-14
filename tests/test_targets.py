@@ -1,14 +1,12 @@
 """DESIGN.md success criteria (targets), checked automatically on synthetic data."""
 
-import re
 import statistics
 import time
 import unittest
 
-from helpers import GatewayFixture
+from helpers import GatewayFixture, valid_tckns_in
 
 from maske import synthetic
-from maske.recognizers import tckn_is_valid
 
 MASK_ALL_POLICY = """
 version = "mask-all"
@@ -18,19 +16,6 @@ local = "allow"
 [notice]
 enabled = false
 """
-
-
-def valid_tckns_in(text: str) -> list[str]:
-    """Independent check: every 11-digit run with valid check digits, whatever surrounds it."""
-    found = []
-    digits_only = re.sub(r"(?<=\d) (?=\d)", "", text)  # also catch spaced forms
-    for source in (text, digits_only):
-        for m in re.finditer(r"\d{11,}", source):
-            run = m.group(0)
-            for i in range(len(run) - 10):
-                if tckn_is_valid(run[i:i + 11]):
-                    found.append(run[i:i + 11])
-    return found
 
 
 class NoTcknLeaksTest(unittest.TestCase):

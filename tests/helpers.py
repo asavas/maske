@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from maske.config import hash_key, parse_config
 from maske.core import Gateway
 from maske.policy import PolicyStore
+from maske.recognizers import tckn_is_valid
 from maske.server import make_server
 from maske.storage import Storage
 
@@ -51,6 +53,20 @@ def last_user_text(body: dict) -> str:
                 return c
             return "".join(p.get("text", "") for p in c if p.get("type") == "text")
     return ""
+
+
+def valid_tckns_in(text: str) -> list[str]:
+    """Find valid TCKNs even when separators split their digits."""
+    found = []
+    digits_only = re.sub(r"(?<=\d) (?=\d)", "", text)
+    for source in (text, digits_only):
+        for match in re.finditer(r"\d{11,}", source):
+            run = match.group(0)
+            for index in range(len(run) - 10):
+                candidate = run[index:index + 11]
+                if tckn_is_valid(candidate):
+                    found.append(candidate)
+    return found
 
 
 # --------------------------------------------------------------------------- stub upstreams
@@ -163,7 +179,8 @@ class GatewayFixture:
 
     def __init__(self, policy_text: str = POLICY, with_anthropic: bool = False, store_content: str = "masked",
                  anthropic_options: dict | None = None, openai_headers: dict | None = None,
-                 openai_headers_env: dict | None = None):
+                 openai_headers_env: dict | None = None, extra_providers: dict | None = None,
+                 extra_models: dict | None = None):
         self.tmp = tempfile.TemporaryDirectory()
         self.policy_path = os.path.join(self.tmp.name, "policy.toml")
         with open(self.policy_path, "w") as f:
@@ -195,6 +212,14 @@ class GatewayFixture:
                 "hr": {"key_sha256": hash_key(HR_KEY), "allowed_models": ["external", "local"]},
             },
         }
+        for name in (extra_providers or {}):
+            if name in raw["providers"]:
+                raise ValueError(f"extra provider {name!r} conflicts with a fixture provider")
+        for name in (extra_models or {}):
+            if name in raw["models"]:
+                raise ValueError(f"extra model {name!r} conflicts with a fixture model")
+        raw["providers"].update(extra_providers or {})
+        raw["models"].update(extra_models or {})
         if with_anthropic:
             self.anthropic, self.anthropic_received, anthropic_url = start_stub(AnthropicStub)
             self.stubs.append(self.anthropic)

@@ -1,0 +1,9 @@
+[providers.agentgateway]
+type = "openai_compatible"
+base_url = "http://127.0.0.1:3000/v1"
+
+[models.agentgateway-chat]
+provider = "agentgateway"
+upstream_model = "agentgateway-chat"
+location = "external"
+kind = "chat"

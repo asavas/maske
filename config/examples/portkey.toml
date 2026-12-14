@@ -1,0 +1,13 @@
+[providers.portkey]
+type = "openai_compatible"
+base_url = "http://127.0.0.1:8787/v1"
+# Upstream provider key (sent as "Authorization: Bearer ..."); Portkey forwards it to the provider.
+api_key_env = "OPENAI_API_KEY"
+# For a self-hosted OpenAI-compatible upstream add "x-portkey-custom-host" = "http://host:port/v1".
+headers = { "x-portkey-provider" = "openai" }
+
+[models.portkey-chat]
+provider = "portkey"
+upstream_model = "maske-e2e"
+location = "external"
+kind = "chat"

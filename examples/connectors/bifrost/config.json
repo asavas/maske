@@ -1,0 +1,22 @@
+{
+  "$schema": "https://www.getbifrost.ai/schema",
+  "providers": {
+    "openai": {
+      "keys": [
+        {
+          "name": "maske-e2e",
+          "value": "dummy",
+          "models": ["*"],
+          "weight": 1.0
+        }
+      ],
+      "network_config": {
+        "base_url": "{{UPSTREAM_BASE_URL}}",
+        "allow_private_network": true
+      }
+    }
+  },
+  "config_store": {
+    "enabled": false
+  }
+}
