@@ -139,6 +139,12 @@ Komutlar depo kök klasöründen `python3 -m maske <komut>` diye çalıştırıl
 - Yer tutucuların model tarafından korunup korunmadığı seçilecek modellerle ölçülmelidir; Gateway `<X_1>`, `[X_1]` ve
   `X_1` biçimlerini geri çevirir.
 
+## Katkı
+
+Şimdilik dışarıdan kod katkısı (pull request) kabul edilmiyor. Hata ve öneriler için issue açabilirsiniz.
+
+External code contributions are not accepted at this time; issues are welcome.
+
 ## Lisans
 
 Apache License 2.0. Ayrıntı: [LICENSE](LICENSE).
