@@ -7,3 +7,6 @@ config/gateway.toml
 config/policy.toml
 .env
 *.csv
+build/
+dist/
+*.egg-info/

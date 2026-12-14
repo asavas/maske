@@ -1,0 +1,14 @@
+Maske is deployed as {{ include "maske.fullname" . }}.
+
+The demo configuration uses mock providers and temporary SQLite storage.
+Use PostgreSQL and persistent storage for production.
+
+Forward the service locally:
+  kubectl port-forward service/{{ include "maske.fullname" . }} 8080:{{ .Values.service.port }}
+
+The chat window is available at http://127.0.0.1:8080/widget/.
+The public demo application key is demo-app-key.
+{{- if eq .Values.storage.backend "postgres" }}
+The PostgreSQL DSN is read from Secret {{ .Values.storage.postgres.existingSecret }}
+at key {{ .Values.storage.postgres.key }}.
+{{- end }}

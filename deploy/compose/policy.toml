@@ -1,0 +1,39 @@
+# Maske policy (example).
+# Changes apply on the next request, without a restart. A file that does not parse is
+# rejected and the previous policy stays in force (shown on /healthz and the dashboard).
+#
+# Data classes: TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON, UNSCANNED (images, files,
+#               anything the recognizers cannot read)
+# Locations:    local (model runs inside the organisation), external (outside)
+# Actions:      allow, mask, route_local (external only), block
+# When several data classes are found, the strictest action wins:
+#   block > route_local > mask > allow
+
+version = "2026-11-21-ornek"
+min_confidence = 0.5
+local_fallback_model = "yerel"
+local_embedding_model = "yerel-embed"
+placeholder_hint = true
+unmask = true
+
+[defaults]
+external = "mask"
+local = "allow"
+
+[rules.TCKN]
+external = "route_local"
+
+[rules.UNSCANNED]
+external = "block"
+local = "allow"
+
+[notice]
+enabled = true
+language = "tr"
+
+[apps.ik-asistani.rules.TCKN]
+external = "block"
+local = "allow"
+
+[apps.ik-asistani.rules.PERSON]
+external = "mask"

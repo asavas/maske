@@ -29,7 +29,7 @@ from .core import Gateway, GatewayResponse, error_body
 from .notice import notice
 from .storage import iso, utc_now
 
-WIDGET_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "widget")
+WIDGET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "widget")
 
 
 class GatewayHandler(BaseHTTPRequestHandler):

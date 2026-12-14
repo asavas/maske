@@ -24,9 +24,46 @@ ve anahtarı değiştirerek Gateway'e bağlanır.
 
 - Python 3.11 ya da üstü. Çekirdek yalnız standart kütüphaneyi kullanır; kurulacak paket yoktur.
 - PostgreSQL kaydı isteğe bağlıdır: yalnız PostgreSQL seçildiğinde `pg8000` gerekir
-  (`pip install pg8000`). Varsayılan SQLite yolu bu paketi yüklemez.
+  (`pip install ".[postgres]"`). Varsayılan SQLite yolu bu paketi yüklemez.
 - Claude kullanılacaksa `anthropic` paketi (resmi SDK): `pip install anthropic`.
 - Yerel model için Ollama ya da OpenAI uyumlu başka bir sunucu (vLLM gibi).
+
+## Kurulum
+
+### pip
+
+Depo kökünde çekirdeği kurun; PostgreSQL sürücüsü isteğe bağlıdır:
+
+```bash
+pip install .
+pip install ".[postgres]"
+```
+
+### Docker
+
+Docker imajını depo kökünde oluşturun. Çalıştırırken `/etc/maske/gateway.toml`
+yoluna yapılandırma dosyası bağlayın; PostgreSQL'li hazır demo için Compose'u
+kullanın.
+
+```bash
+docker build -t maske .
+```
+
+### Docker Compose
+
+Mock sağlayıcılar ve PostgreSQL ile çalışan örnek için
+[`deploy/compose/README.md`](deploy/compose/README.md) adımlarını izleyin.
+
+### Helm
+
+Kubernetes demo kurulumu:
+
+```bash
+helm install maske deploy/helm/maske
+```
+
+Üretimde PostgreSQL ve kalıcı depolama yapılandırın; ayrıntılar
+[`deploy/helm/maske/README.md`](deploy/helm/maske/README.md) içindedir.
 
 ## Hızlı deneme (internetsiz, sahte modellerle)
 
@@ -133,7 +170,7 @@ Birden çok veri sınıfı bulunursa en sıkı karar geçerlidir: `block` > `rou
 PostgreSQL kullanmak için önce isteğe bağlı sürücüyü kurun:
 
 ```bash
-pip install pg8000
+pip install ".[postgres]"
 export MASKE_POSTGRES_DSN='postgresql://user:password@host:5432/dbname?sslmode=verify-full'
 ```
 
@@ -200,3 +237,5 @@ External code contributions are not accepted at this time; issues are welcome.
 ## Lisans
 
 Apache License 2.0. Ayrıntı: [LICENSE](LICENSE).
+Compose örneğindeki OpenTelemetry Collector imajı Apache-2.0 lisanslıdır; bu
+dış bileşen yalnız Compose örneğinde kullanılır.

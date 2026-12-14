@@ -1,0 +1,6 @@
+apiVersion: v2
+name: maske
+description: OpenAI-compatible gateway for masking Turkish personal data
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

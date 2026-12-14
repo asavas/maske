@@ -1,0 +1,106 @@
+# Demo defaults; use PostgreSQL in production.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/asavas/maske
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+storage:
+  backend: sqlite
+  postgres:
+    existingSecret: ""
+    key: dsn
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+config:
+  gatewayToml: |
+    [server]
+    host = "0.0.0.0"
+    port = 8080
+
+    [storage]
+    backend = "{{ .Values.storage.backend }}"
+    {{ if eq .Values.storage.backend "postgres" }}
+    dsn_env = "MASKE_POSTGRES_DSN"
+    {{ else }}
+    path = "/var/lib/maske/gateway.sqlite3"
+    {{ end }}
+    retention_days = 30
+    store_content = "masked"
+
+    [policy]
+    path = "/etc/maske/policy.toml"
+
+    [admin]
+    key_sha256 = "ac5bb3526d3be432ba19fb1fc0712d350c160bd2169cd24401c9fcaeaac2d860"
+
+    [providers.mock-local]
+    type = "mock"
+
+    [providers.mock-external]
+    type = "mock"
+
+    [models.yerel]
+    provider = "mock-local"
+    upstream_model = "echo-local"
+    location = "local"
+
+    [models.claude]
+    provider = "mock-external"
+    upstream_model = "echo-external"
+    location = "external"
+
+    [models.yerel-embed]
+    provider = "mock-local"
+    upstream_model = "echo-embed"
+    location = "local"
+    kind = "embeddings"
+
+    [apps.demo]
+    key_sha256 = "5181bf7b72b66a9c4c69c081147f29a55917a674701af189b6b79289c871fb0f"
+    allowed_models = ["*"]
+
+    [apps.ik-asistani]
+    key_sha256 = "1f6b4617b713ab6decf5b8290e1370a154c24feca9a2cf80e99929c464a4ad9d"
+    allowed_models = ["claude", "yerel"]
+  policyToml: |
+    version = "2026-11-21-ornek"
+    min_confidence = 0.5
+    local_fallback_model = "yerel"
+    local_embedding_model = "yerel-embed"
+    placeholder_hint = true
+    unmask = true
+
+    [defaults]
+    external = "mask"
+    local = "allow"
+
+    [rules.TCKN]
+    external = "route_local"
+
+    [rules.UNSCANNED]
+    external = "block"
+    local = "allow"
+
+    [notice]
+    enabled = true
+    language = "tr"
+
+    [apps.ik-asistani.rules.TCKN]
+    external = "block"
+    local = "allow"
+
+    [apps.ik-asistani.rules.PERSON]
+    external = "mask"

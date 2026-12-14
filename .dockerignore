@@ -1,0 +1,12 @@
+.git
+.github
+.isci
+config
+deploy
+docs
+examples
+reports
+tests
+widget
+__pycache__
+*.py[cod]

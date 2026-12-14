@@ -1,0 +1,76 @@
+{{- if and (eq .Values.storage.backend "postgres") (not .Values.storage.postgres.existingSecret) -}}
+{{- fail "storage.postgres.existingSecret is required when storage.backend is postgres" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "maske.fullname" . }}
+  labels:
+    {{- include "maske.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "maske.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "maske.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: maske
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve", "--config", "/etc/maske/gateway.toml", "--host", "0.0.0.0"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          {{- if eq .Values.storage.backend "postgres" }}
+          env:
+            - name: MASKE_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "storage.postgres.existingSecret is required" .Values.storage.postgres.existingSecret }}
+                  key: {{ required "storage.postgres.key is required" .Values.storage.postgres.key }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/maske
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/maske
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "maske.fullname" . }}-config
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
