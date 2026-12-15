@@ -1,241 +1,124 @@
-# Maske (MVP)
+English · [Türkçe](README.tr.md)
+
+# Maske
 
 [![tests](https://github.com/asavas/maske/actions/workflows/tests.yml/badge.svg)](https://github.com/asavas/maske/actions/workflows/tests.yml)
 
-OpenAI-compatible LLM gateway that masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, plate),
-routes requests by policy to local or external models and keeps a masked audit log. Python standard library only.
-Documentation is in Turkish.
+Maske is an OpenAI-compatible gateway that detects and masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, vehicle plate, and person name), routes requests to local or external models by policy, and keeps a masked audit log. This is an early v0.1 project, tested with synthetic data only.
 
-Durum: MVP, yalnız sentetik veriyle denendi · Tasarım: [DESIGN.md](docs/DESIGN.md) · Ölçüm:
-[reports/m1-recognizers.md](reports/m1-recognizers.md)
+## How it works
 
-Uygulamalar AI modellerine yalnız Gateway üzerinden erişir. Gateway her istekte:
+Each request passes through a short pipeline: the gateway identifies the application from its key, detects personal-data entities, evaluates policy for the requested model, replaces selected values with reversible placeholders, routes the request, restores placeholders in the response when allowed, and records the request with masked content or without content. The placeholder mapping exists only for that request.
 
-1. Uygulamayı anahtarından tanır.
-2. Türkçe kişisel veriyi bulur: TCKN, VKN, IBAN, telefon, e-posta, plaka, ad-soyad.
-3. Politikaya göre karar verir: olduğu gibi gönder, maskele, yerel modele yönlendir ya da engelle.
-4. Maskelenen değerleri `<TCKN_1>` gibi yer tutuculara çevirir, yanıtta geri koyar.
-5. İsteği kaydeder. Kayıtta içerik her zaman maskelidir ya da hiç tutulmaz.
+## Requirements and installation
 
-API, OpenAI uyumludur (`/v1/chat/completions`, `/v1/embeddings`). OpenAI biçiminde konuşan bir uygulama yalnız adresi
-ve anahtarı değiştirerek Gateway'e bağlanır.
+Python 3.11 or later is required. The core uses only the Python standard library.
 
-## Gereksinimler
-
-- Python 3.11 ya da üstü. Çekirdek yalnız standart kütüphaneyi kullanır; kurulacak paket yoktur.
-- PostgreSQL kaydı isteğe bağlıdır: yalnız PostgreSQL seçildiğinde `pg8000` gerekir
-  (`pip install ".[postgres]"`). Varsayılan SQLite yolu bu paketi yüklemez.
-- Claude kullanılacaksa `anthropic` paketi (resmi SDK): `pip install anthropic`.
-- Yerel model için Ollama ya da OpenAI uyumlu başka bir sunucu (vLLM gibi).
-
-## Kurulum
-
-### pip
-
-Depo kökünde çekirdeği kurun; PostgreSQL sürücüsü isteğe bağlıdır:
+Install with pip:
 
 ```bash
 pip install .
 pip install ".[postgres]"
+pip install ".[otel]"
+pip install ".[anthropic]"
 ```
 
-### Docker
+The `postgres`, `otel`, and `anthropic` extras add the optional PostgreSQL driver, OpenTelemetry SDK/exporter, and provider SDK respectively. A local model server is a separate service.
 
-Docker imajını depo kökünde oluşturun. Çalıştırırken `/etc/maske/gateway.toml`
-yoluna yapılandırma dosyası bağlayın; PostgreSQL'li hazır demo için Compose'u
-kullanın.
+Build a Docker image from the repository root. The image defaults to the `postgres` extra; select extras at build time:
 
 ```bash
-docker build -t maske .
+docker build --build-arg MASKE_EXTRAS=postgres,otel -t maske .
 ```
 
-### Docker Compose
+For a mock-provider and PostgreSQL demo, follow the [Docker Compose guide](deploy/compose/README.md). For Kubernetes, see the [Helm chart guide](deploy/helm/maske/README.md).
 
-Mock sağlayıcılar ve PostgreSQL ile çalışan örnek için
-[`deploy/compose/README.md`](deploy/compose/README.md) adımlarını izleyin.
+## Quick start
 
-### Helm
-
-Kubernetes demo kurulumu:
+The demo configuration uses mock providers and public demo keys. The mock models echo messages and do not make network requests. Use synthetic data only.
 
 ```bash
-helm install maske deploy/helm/maske
-```
-
-Üretimde PostgreSQL ve kalıcı depolama yapılandırın; ayrıntılar
-[`deploy/helm/maske/README.md`](deploy/helm/maske/README.md) içindedir.
-
-## Hızlı deneme (internetsiz, sahte modellerle)
-
-`config/demo.toml` iki sahte model tanımlar: `yerel` ve `claude`. İkisi de gelen mesajı geri yansıtır, ağa çıkmaz.
-Anahtarlar herkese açık demo değerleridir: `demo-app-key`, `demo-hr-key`, `demo-admin-key`.
-
-```bash
-python3 -m unittest discover -s tests                 # testler
+python3 -m unittest discover -s tests
 python3 -m maske serve --config config/demo.toml
 ```
 
-İkinci bir uçbirimde:
+In another terminal:
 
 ```bash
-python3 examples/demo_client.py                       # üç örnek mesaj, iki model
-python3 examples/demo_client.py --key demo-hr-key --models claude   # İK uygulaması: TCKN engellenir
+python3 examples/demo_client.py
+python3 examples/demo_client.py --key demo-hr-key --models claude
 ```
 
-- Panel: <http://127.0.0.1:8080/admin>. Kullanıcı adı herhangi bir şey, parola `demo-admin-key`.
-- Örnek sohbet penceresi (md. 50 bildirimiyle): <http://127.0.0.1:8080/widget/>. Anahtar alanına `demo-app-key`
-  yazın.
-- Bir metinde ne bulunduğunu görmek için: `python3 -m maske scan "TC 10000000146"`.
+The admin panel is at <http://127.0.0.1:8080/admin> with demo password `demo-admin-key`. To scan text from the command line, run `python3 -m maske scan "TC 10000000146"`.
 
-## Gerçek kurulum
+## Configuration
 
-```bash
-cp config/gateway.example.toml config/gateway.toml    # gateway.toml git'e girmez
-python3 -m maske keygen                   # uygulama anahtarı: key_sha256'yı [apps.demo]'ya yazın
-python3 -m maske keygen --prefix admin    # panel anahtarı: [admin] key_sha256
-```
+Gateway configuration is TOML. Provider tables define a provider `type`, `base_url` where required, timeout, and optional environment-variable names for API keys. Provider secrets are read from the environment, not stored in TOML. Model tables map application-facing names to upstream models and specify `provider`, `location` (`local` or `external`), and optionally `kind` (`chat` or `embeddings`), `retries`, `retry_backoff_ms`, and ordered `fallbacks`. A fallback must have the same location and kind as the primary model. Application tables store a `key_sha256` hash and `allowed_models`.
 
-1. Yerel model: `ollama pull <model>` ve `config/gateway.toml` içinde `[models.yerel] upstream_model`. Model seçimi
-   açık bir sorudur ([DESIGN.md](docs/DESIGN.md#açık-sorular)).
-2. Claude: `pip install anthropic`, ardından `export ANTHROPIC_API_KEY=...`. Anahtar dosyaya yazılmaz.
-3. Politika: `config/policy.example.toml` dosyasını kopyalayıp düzenleyin, `[policy] path` ile gösterin.
-4. Kontrol ve başlatma:
+Storage defaults to SQLite. Set `[storage].backend = "postgres"` to use optional PostgreSQL, and use `dsn_env` to name the environment variable containing the DSN. `store_content` can be `masked` or `none`.
 
-```bash
-python3 -m maske check --config config/gateway.toml
-python3 -m maske serve --config config/gateway.toml
-```
+Policy is a separate TOML file. It defines confidence thresholds, per-location defaults and rules for the classes `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, and `UNSCANNED`, plus local fallback models and placeholder/notice options. The policy is reloaded when the file changes. See [`config/policy.example.toml`](config/policy.example.toml) and [`config/gateway.example.toml`](config/gateway.example.toml).
 
-Sunucu düz HTTP konuşur ve varsayılan olarak yalnız `127.0.0.1`'i dinler. Başka makinelerden erişilecekse önüne TLS
-sonlandıran bir ters vekil (nginx, Caddy) konur.
+Generate a key and its SHA-256 hash with `python3 -m maske keygen`; put the hash in the configuration and give the key to its application. Validate gateway and policy configuration with `python3 -m maske check --config config/gateway.toml`.
 
-## Uygulamadan kullanım
+## Endpoints
 
-```bash
-curl http://127.0.0.1:8080/v1/chat/completions \
-  -H "Authorization: Bearer $GATEWAY_KEY" \
-  -H "X-Gateway-User: ayse.k" \
-  -H "Content-Type: application/json" \
-  -d '{"model": "claude", "messages": [{"role": "user", "content": "Merhaba"}]}'
-```
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat; streaming or non-streaming |
+| `POST` | `/v1/embeddings` | OpenAI-compatible embeddings |
+| `GET` | `/v1/models` | Models available to the authenticated application |
+| `GET` | `/v1/notice?lang=tr` | Notice text for chat windows; no authentication |
+| `GET` | `/widget/` | Demo chat window |
+| `GET` | `/healthz` | Liveness |
+| `GET` | `/admin` | Dashboard; admin key required |
+| `GET` | `/admin/api/stats` | Dashboard data as JSON |
+| `GET` | `/admin/export.csv` | Request log export; supports `since` and `until` |
 
-`model`, yapılandırmadaki model adıdır (`yerel`, `claude`…). Uygulamanın hangi modelleri kullanabileceği
-`[apps.<ad>] allowed_models` ile sınırlanır. `X-Gateway-User` isteğe bağlıdır ve kayda yazılır.
+The HTTP server speaks plain HTTP. Put it behind a TLS-terminating reverse proxy.
 
-Yanıt başlıkları:
+## Connectors
 
-| Başlık | Anlamı |
-| --- | --- |
-| `X-Gateway-Decision` | `allow`, `mask`, `route_local` ya da `block` |
-| `X-Gateway-Model` | Yanıtı veren model (yönlendirme olduysa yerel model) |
-| `X-Gateway-Entities` | Bulunan veri türleri ve sayıları, ör. `IBAN=1,TCKN=2` |
-| `X-Gateway-Request-Id` | Kayıttaki satırın kimliği |
-| `X-Gateway-AI-Notice` | `1`: yanıtın başına AI bildirimi eklendi |
-| `X-Gateway-Fallback` | Yedek model yanıt verdiyse ilk hedef model |
-
-Engellenen istek `403` ve `"type": "policy_blocked"` döner; model çağrılmaz.
-
-### Model yeniden denemeleri ve yedekler
-
-`[models.<ad>]` içinde `retries` aynı modeldeki ek deneme sayısını (0–5), `retry_backoff_ms` doğrusal beklemeyi,
-`fallbacks` ise sırayla kullanılacak model adlarını belirler. 429, sunucu hataları ve bağlantı hataları yeniden denenir;
-diğer 4xx hatalarında yedeğe geçilmez. Her yedek kendi `retries` değerini kullanır, ancak yedeklerin `fallbacks`
-listeleri zincirlenmez. Yedek aynı `location` ve `kind` değerlerine sahip olmalıdır: KVKK kapsamında veri yerelde
-kalacaksa yedek bunu dışarı çıkaramaz; maskeleme kararı da konuma bağlıdır. Akışlı yanıtta ilk parça gönderildikten sonra
-hata olursa başka modele geçilmez.
-
-## Politika
-
-Politika TOML dosyasıdır ve dosya her değiştiğinde **yeniden başlatmadan** uygulanır. Bozuk bir dosya reddedilir,
-önceki politika geçerli kalır; hata `/healthz` ve panelde görünür. Örnek ve açıklamalar:
-[config/policy.example.toml](config/policy.example.toml).
-
-| Kavram | Değerler |
-| --- | --- |
-| Veri sınıfı | `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, `UNSCANNED` (görsel ve dosya gibi okunamayan içerik) |
-| Model konumu | `local` (kurum içinde), `external` (kurum dışında) |
-| Karar | `allow`, `mask`, `route_local` (yalnız dış model için), `block` |
-
-Birden çok veri sınıfı bulunursa en sıkı karar geçerlidir: `block` > `route_local` > `mask` > `allow`. Uygulamaya
-özel kurallar `[apps.<ad>.rules.<SINIF>]` ile yazılır.
-
-## Kayıt, panel ve dışa aktarım
-
-- Varsayılan kayıt SQLite dosyasındadır (`[storage] path`). İçerik, politikadan bağımsız olarak bulunan tüm kişisel veriler
-  maskelenerek saklanır; `store_content = "none"` ile içerik hiç saklanmaz.
-- Saklama süresi `retention_days`. Daha eski satırlar saatte bir ve `purge` komutuyla silinir.
-- Panel `/admin`; CSV dışa aktarım `/admin/export.csv?since=2026-11-01` ya da
-  `python3 -m maske export --config config/gateway.toml --out kayit.csv`.
-
-PostgreSQL kullanmak için önce isteğe bağlı sürücüyü kurun:
-
-```bash
-pip install ".[postgres]"
-export MASKE_POSTGRES_DSN='postgresql://user:password@host:5432/dbname?sslmode=verify-full'
-```
-
-Yapılandırmada backend'i ve DSN'i taşıyan ortam değişkeninin **adını** belirtin; DSN'i TOML dosyasına koymayın:
-
-```toml
-[storage]
-backend = "postgres"
-dsn_env = "MASKE_POSTGRES_DSN"
-retention_days = 90
-store_content = "masked"
-```
-
-`sslmode` yoksa veya `disable` ise TLS kullanılmaz; `require` sertifikayı doğrulamadan TLS kullanır;
-`verify-full` sertifikayı ve sunucu adını doğrular. Kullanıcı adı/paroladaki URL özel karakterlerini yüzde kodlayın.
-`pg8000` BSD-3-Clause lisanslıdır; isteğe bağlı bağımlılıkları `scramp` (MIT-0), `asn1crypto` (MIT),
-`python-dateutil` (BSD-3-Clause) ve `tzdata` (Apache-2.0) lisanslıdır. SQLite varsayılanında hiçbiri kurulmaz.
-
-## Komutlar
-
-| Komut | Ne yapar? |
-| --- | --- |
-| `serve --config F` | Gateway'i başlatır |
-| `check --config F` | Yapılandırmayı ve politikayı doğrular |
-| `keygen [--prefix P]` | Yeni anahtar ve SHA-256 özeti üretir |
-| `scan "metin"` | Metinde bulunan kişisel veriyi gösterir |
-| `evaluate [--n N] [--seed S] [--out F]` | Sentetik veride yakalama ve yanlış alarm raporu (M1) |
-| `export`, `stats`, `purge` | Kayıt dışa aktarımı, özet, eski kayıtların silinmesi |
-
-Komutlar depo kök klasöründen `python3 -m maske <komut>` diye çalıştırılır.
-
-## Başka bir gateway'in önünde
-
-Maske'yi bir AI gateway'in önüne koyabilirsiniz: istemci → Maske (maskeleme) →
-gateway → sağlayıcı. Portkey, LiteLLM proxy, agentgateway ve Bifrost için
-bağlayıcı örnekleri `examples/connectors/<ad>/`, Maske tarafı örnekleri ise
-`config/examples/<ad>.toml` altındadır. Uçtan uca testler konteyner çalışma
-ortamı gerektirir:
+Examples for Portkey, LiteLLM, agentgateway, and Bifrost are in [`examples/connectors/`](examples/connectors/). The end-to-end connector tests require a container runtime and can be run with:
 
 ```bash
 MASKE_E2E=1 python3 -m unittest tests.test_connectors -v
 ```
 
-Testlerde dış sistem olarak kullanılan imajlar Maske'ye dahil değildir:
-Portkey MIT, LiteLLM çekirdeği MIT (`enterprise/` ayrı lisanslıdır ve
-kullanılmaz), agentgateway ve Bifrost Apache-2.0 lisanslıdır.
+## Observability
 
-## MVP sınırları
+Telemetry is disabled unless an OTLP endpoint is configured. Maske exports traces and metrics. The built-in JSON exporter requires no additional package; with the `otel` extra installed, the official OpenTelemetry SDK is available. `MASKE_OTEL_EXPORTER=auto|json|sdk` selects the exporter (`auto` uses the SDK when available, otherwise JSON).
 
-- Ad-soyad tespiti sözlüğe dayanır ve zayıftır (düşük güvenle işaretli). Adres tespiti yoktur.
-- Claude sağlayıcısında araç çağrısı (tools) desteklenmez; OpenAI uyumlu sağlayıcılarda araç çağrıları olduğu gibi
-  geçer, argümanlardaki kişisel veri maskelenir.
-- `temperature` ve `top_p` Claude'a iletilmez (güncel modeller bu parametreleri kabul etmiyor).
-- Tek süreç, tek SQLite dosyası; yüksek erişilebilirlik, SSO ve rol yönetimi yoktur (DESIGN.md, kapsam dışı).
-- Yer tutucuların model tarafından korunup korunmadığı seçilecek modellerle ölçülmelidir; Gateway `<X_1>`, `[X_1]` ve
-  `X_1` biçimlerini geri çevirir.
+Supported environment variables are `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_EXPORTER_OTLP_METRICS_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE`, `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_METRIC_EXPORT_INTERVAL`, and `MASKE_OTEL_EXPORTER`.
 
-## Katkı
+Request spans are named by endpoint and requested model; provider-attempt spans are named by endpoint and attempted model. Span attributes include operation, model, status, request ID, application, decision, location, policy version, stream/fallback status, attempt count, entity counts, token counts, and gateway latency. Metrics are `maske.requests`, `maske.entities.detected`, `maske.tokens`, `maske.request.duration`, and `maske.gateway.duration`; their attributes describe endpoint, application, model, decision, status, entity type, and token type.
 
-Şimdilik dışarıdan kod katkısı (pull request) kabul edilmiyor. Hata ve öneriler için issue açabilirsiniz.
+Telemetry is metadata only. Request and response text, error text, user IDs, policy reasons, keys, and provider header values are never sent.
 
-External code contributions are not accepted at this time; issues are welcome.
+## Security model and limits
 
-## Lisans
+Detection is pattern- and dictionary-based and can miss data. In the synthetic M1 report, TCKN, VKN, and IBAN were each detected in 100% of their generated test cases; an unlabeled VKN was detected in 0 of 200 cases at the tested threshold. These figures apply only to that synthetic data, not real-world text. See the [recognizer report](reports/m1-recognizers.md).
 
-Apache License 2.0. Ayrıntı: [LICENSE](LICENSE).
-Compose örneğindeki OpenTelemetry Collector imajı Apache-2.0 lisanslıdır; bu
-dış bileşen yalnız Compose örneğinde kullanılır.
+The server uses plain HTTP, so deploy it behind a TLS reverse proxy. Application and admin keys are stored as SHA-256 hashes. Provider API keys are read only from environment variables. Placeholder mappings are held in memory for one request only. Request content is stored masked by default, or not stored when `store_content = "none"`.
+
+See [SECURITY.md](SECURITY.md) for supported versions and vulnerability reporting. The project is early and tested only with synthetic data; assess your own risks and legal obligations, including KVKK/GDPR, before production use.
+
+## Dependencies and licenses
+
+The core uses only the Python standard library. Optional packages are `pg8000` (BSD-3-Clause; dependencies include `scramp` MIT-0, `asn1crypto` MIT, `python-dateutil` BSD-3-Clause, and `tzdata` Apache-2.0), `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http` (Apache-2.0), and `anthropic` (Apache-2.0).
+
+Container images used in examples include the OpenTelemetry Collector (Apache-2.0) and PostgreSQL (PostgreSQL License).
+
+## Development
+
+Run the test suite with:
+
+```bash
+python -m unittest discover -s tests
+```
+
+Continuous integration tests Python 3.11, 3.12, and 3.13. The optional PostgreSQL test uses `MASKE_TEST_POSTGRES_DSN`; connector end-to-end tests use `MASKE_E2E=1`. See [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

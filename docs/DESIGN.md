@@ -1,6 +1,6 @@
 # Maske: MVP tasarımı
 
-Durum: MVP; sentetik veriyle sınandı · Kurulum: [README.md](../README.md)
+Durum: MVP; sentetik veriyle sınandı · Kurulum: [README.tr.md](../README.tr.md)
 
 ## Hedef
 
