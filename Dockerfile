@@ -7,7 +7,8 @@ WORKDIR /app
 
 COPY pyproject.toml README.md LICENSE ./
 COPY maske ./maske
-RUN pip install --no-cache-dir ".[postgres]" \
+ARG MASKE_EXTRAS=postgres
+RUN pip install --no-cache-dir ".[${MASKE_EXTRAS}]" \
     && mkdir -p /var/lib/maske \
     && chown 10001:10001 /var/lib/maske
 

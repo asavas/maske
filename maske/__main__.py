@@ -14,15 +14,22 @@ def cmd_serve(args) -> int:
     from .config import load_config
     from .core import Gateway
     from .server import make_server, start_retention_job
+    from .telemetry import TelemetryConfigError
 
     config = load_config(args.config)
-    gateway = Gateway(config)
+    try:
+        gateway = Gateway(config)
+    except TelemetryConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     server = make_server(gateway, args.host, args.port)
     stop_retention = start_retention_job(gateway)
     host, port = server.server_address[:2]
     log_location = "PostgreSQL" if config.storage_backend == "postgres" else config.db_path
     print(f"Maske {__version__} listening on http://{host}:{port} "
           f"(policy: {config.policy_path}, log: {log_location})", flush=True)
+    if gateway.telemetry.enabled:
+        print(f"telemetry: OTLP {gateway.telemetry.protocol} -> {gateway.telemetry.destination}", flush=True)
 
     def shutdown(*_):
         raise KeyboardInterrupt

@@ -16,6 +16,11 @@ storage:
     existingSecret: ""
     key: dsn
 
+otel:
+  endpoint: ""
+  serviceName: maske
+  headersSecret: ""
+
 resources:
   requests:
     cpu: 100m

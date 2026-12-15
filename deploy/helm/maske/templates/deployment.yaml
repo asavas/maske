@@ -31,13 +31,28 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-          {{- if eq .Values.storage.backend "postgres" }}
+          {{- if or (eq .Values.storage.backend "postgres") .Values.otel.endpoint }}
           env:
+            {{- if eq .Values.storage.backend "postgres" }}
             - name: MASKE_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
                   name: {{ required "storage.postgres.existingSecret is required" .Values.storage.postgres.existingSecret }}
                   key: {{ required "storage.postgres.key is required" .Values.storage.postgres.key }}
+            {{- end }}
+            {{- if .Values.otel.endpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.otel.endpoint | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.otel.serviceName | quote }}
+            {{- if .Values.otel.headersSecret }}
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.otel.headersSecret | quote }}
+                  key: headers
+            {{- end }}
+            {{- end }}
           {{- end }}
           livenessProbe:
             httpGet:

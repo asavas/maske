@@ -142,9 +142,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         user = self.headers.get("X-Gateway-User") or (body.get("user") if isinstance(body.get("user"), str) else None)
         if path == "/v1/chat/completions":
-            self._send_gateway(self.gateway.chat(app, user, body))
+            self._send_gateway(self.gateway.chat(app, user, body, traceparent=self.headers.get("traceparent")))
         else:
-            self._send_gateway(self.gateway.embeddings(app, user, body))
+            self._send_gateway(self.gateway.embeddings(app, user, body, traceparent=self.headers.get("traceparent")))
 
     def do_GET(self):
         url = urlparse(self.path)

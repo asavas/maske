@@ -28,4 +28,20 @@ capabilities, and writable `emptyDir` mounts for `/var/lib/maske` and `/tmp`.
 Configure persistent volumes and production secrets according to your cluster
 requirements. Probe endpoints are `/healthz`.
 
+## OpenTelemetry
+
+Telemetry is disabled by default. Set an OTLP/HTTP endpoint to enable traces
+and metrics, and optionally reference an existing Secret whose `headers` key
+contains comma-separated OTLP headers:
+
+```sh
+helm upgrade --install maske ./deploy/helm/maske \
+  --set otel.endpoint=http://otel-collector:4318 \
+  --set otel.serviceName=maske \
+  --set otel.headersSecret=maske-otel-headers
+```
+
+The application sends metadata only; request and response content is not
+exported. The Secret is not created by this chart.
+
 The chart's public demo keys and mock providers are for synthetic data only.

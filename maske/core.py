@@ -20,6 +20,7 @@ from .policy import BLOCK, UNSCANNED, PolicyStore
 from .providers import Provider, UpstreamError, build_providers, text_of
 from .recognizers import detect
 from .storage import BaseStorage, iso, open_storage, utc_now
+from .telemetry import Telemetry, open_telemetry
 
 LOG_MIN_SCORE = 0.4  # logs are masked more aggressively than traffic
 
@@ -92,11 +93,17 @@ def _embedding_slots(body: dict) -> _TextSlots:
 
 class Gateway:
     def __init__(self, config: Config, policy_store: PolicyStore | None = None,
-                 storage: BaseStorage | None = None, providers: dict[str, Provider] | None = None):
+                 storage: BaseStorage | None = None, providers: dict[str, Provider] | None = None,
+                 telemetry: Telemetry | None = None):
         self.config = config
         self.policies = policy_store or PolicyStore(config.policy_path, config.model_locations)
         self.storage = storage if storage is not None else open_storage(config)
         self.providers = providers if providers is not None else build_providers(config.providers)
+        try:
+            self.telemetry = telemetry if telemetry is not None else open_telemetry()
+        except Exception:
+            self.storage.close()
+            raise
         self._sleep = time.sleep
 
     # ------------------------------------------------------------------ helpers
@@ -113,7 +120,15 @@ class Gateway:
         if self.config.store_content == "none":
             record["request_masked"] = None
             record["response_masked"] = None
-        self.storage.log(record)
+        record["_end_ns"] = time.time_ns()
+        self.telemetry.record(record)
+        stored = {key: value for key, value in record.items() if not key.startswith("_")}
+        if isinstance(stored.get("attempts"), list):
+            stored["attempts"] = [
+                {key: value for key, value in attempt.items() if not key.startswith("_")}
+                for attempt in stored["attempts"]
+            ]
+        self.storage.log(stored)
 
     def _scan(self, slots: _TextSlots, thresholds: dict[str, float]):
         entities_per_slot = []
@@ -146,13 +161,15 @@ class Gateway:
             target = self.config.models[candidate_name]
             for retry in range(target.retries + 1):
                 started = time.perf_counter()
+                attempt_start_ns = time.time_ns()
                 try:
                     result = operation(target)
                     if stream:
                         upstream = iter(result)
                         first = next(upstream, None)
                         result = (upstream, first)
-                    attempts.append({"model": candidate_name, "status": 200, "error": None, "ms": _ms(started)})
+                    attempts.append({"model": candidate_name, "status": 200, "error": None, "ms": _ms(started),
+                                     "_start_ns": attempt_start_ns})
                     return target, result, attempts, None
                 except UpstreamError as exc:
                     last_error = exc
@@ -162,6 +179,7 @@ class Gateway:
                         "status": exc.status,
                         "error": mask_for_log(exc.message, LOG_MIN_SCORE)[:300],
                         "ms": _ms(started),
+                        "_start_ns": attempt_start_ns,
                     })
                     if not retryable:
                         return None, None, attempts, exc
@@ -181,7 +199,9 @@ class Gateway:
 
     # ------------------------------------------------------------------ chat
 
-    def chat(self, app: AppConfig, user: str | None, body: dict) -> GatewayResponse:
+    def chat(self, app: AppConfig, user: str | None, body: dict, *,
+             traceparent: str | None = None) -> GatewayResponse:
+        start_ns = time.time_ns()
         t0 = time.perf_counter()
         request_id = f"vgw-{uuid.uuid4().hex[:20]}"
         model = body.get("model")
@@ -206,6 +226,7 @@ class Gateway:
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=int(stream),
             request_masked=mask_for_log(_messages_for_log(original), LOG_MIN_SCORE), policy_version=policy.version,
+            _start_ns=start_ns, _traceparent=traceparent,
         )
         headers = self._headers(request_id, decision.action, decision.target_model, found)
 
@@ -348,7 +369,9 @@ class Gateway:
 
     # ------------------------------------------------------------------ embeddings
 
-    def embeddings(self, app: AppConfig, user: str | None, body: dict) -> GatewayResponse:
+    def embeddings(self, app: AppConfig, user: str | None, body: dict, *,
+                   traceparent: str | None = None) -> GatewayResponse:
+        start_ns = time.time_ns()
         t0 = time.perf_counter()
         request_id = f"vgw-{uuid.uuid4().hex[:20]}"
         model = body.get("model")
@@ -368,6 +391,7 @@ class Gateway:
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=0,
             request_masked=mask_for_log("\n".join(slots.texts()), LOG_MIN_SCORE), policy_version=policy.version,
+            _start_ns=start_ns, _traceparent=traceparent,
         )
         headers = self._headers(request_id, decision.action, decision.target_model, found)
         if decision.action == BLOCK:
@@ -400,7 +424,10 @@ class Gateway:
         return GatewayResponse(200, headers, result)
 
     def close(self) -> None:
-        self.storage.close()
+        try:
+            self.storage.close()
+        finally:
+            self.telemetry.close()
 
 
 def _upstream_ms(attempts: list[dict]) -> float:

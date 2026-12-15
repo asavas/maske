@@ -97,6 +97,22 @@ jobs:
             -H 'Authorization: Bearer demo-app-key' \
             -H 'Content-Type: application/json' \
             -d '{"model":"claude","messages":[{"role":"user","content":"Hello"}]}'
+          for attempt in $(seq 1 30); do
+            logs="$(docker compose -f deploy/compose/compose.yaml logs otel-collector 2>&1)"
+            if printf '%s' "$logs" | grep -q 'chat claude' \
+              && printf '%s' "$logs" | grep -q 'maske.decision'; then
+              if printf '%s' "$logs" | grep -q 'Hello'; then
+                echo "Collector logs contain request content" >&2
+                exit 1
+              fi
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "Collector did not receive the expected Maske span" >&2
+              exit 1
+            fi
+            sleep 1
+          done
           for attempt in $(seq 1 10); do
             count="$(docker compose -f deploy/compose/compose.yaml exec -T postgres \
               psql -U maske -d maske -tAc 'select count(*) from requests' | tr -d '[:space:]')"
@@ -112,6 +128,16 @@ jobs:
         run: |
           docker compose -f deploy/compose/compose.yaml logs || true
           docker compose -f deploy/compose/compose.yaml down -v
+
+  otel-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ".[otel]"
+      - run: python -m unittest tests.test_telemetry -v
 
   helm:
     runs-on: ubuntu-latest
