@@ -187,7 +187,7 @@ class GatewayFixture:
                  anthropic_options: dict | None = None, openai_headers: dict | None = None,
                  openai_headers_env: dict | None = None, extra_providers: dict | None = None,
                  extra_models: dict | None = None, model_overrides: dict | None = None, storage=None,
-                 telemetry=None):
+                 telemetry=None, extensions=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.policy_path = os.path.join(self.tmp.name, "policy.toml")
         with open(self.policy_path, "w") as f:
@@ -242,7 +242,7 @@ class GatewayFixture:
         self.config = parse_config(raw, base_dir=self.tmp.name)
         self.storage = storage if storage is not None else Storage(self.config.db_path, self.config.retention_days)
         self.gateway = Gateway(self.config, PolicyStore(self.policy_path, self.config.model_locations), self.storage,
-                               telemetry=telemetry)
+                               telemetry=telemetry, extensions=extensions)
         self.mock = self.gateway.providers["mock"]
         self.server = make_server(self.gateway, "127.0.0.1", 0)
         self.port = self.server.server_address[1]

@@ -168,6 +168,7 @@ class PostgresStorageTest(StorageBehaviorMixin, unittest.TestCase):
         self.storage.close()
         setup = PostgresStorage(POSTGRES_DSN)
         setup._conn.run("ALTER TABLE requests DROP COLUMN IF EXISTS attempts")
+        setup._conn.run("ALTER TABLE requests DROP COLUMN IF EXISTS key_id")
         setup.close()
 
         self.storage = PostgresStorage(POSTGRES_DSN)
@@ -175,7 +176,7 @@ class PostgresStorageTest(StorageBehaviorMixin, unittest.TestCase):
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = 'requests'"
         )
-        self.assertIn("attempts", {row[0] for row in columns})
+        self.assertTrue({"attempts", "key_id"}.issubset({row[0] for row in columns}))
 
     def test_gateway_chat_request_is_written_to_postgres(self):
         fixture = GatewayFixture(storage=self.storage)

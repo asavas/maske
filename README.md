@@ -61,6 +61,18 @@ Policy is a separate TOML file. It defines confidence thresholds, per-location d
 
 Generate a key and its SHA-256 hash with `python3 -m maske keygen`; put the hash in the configuration and give the key to its application. Validate gateway and policy configuration with `python3 -m maske check --config config/gateway.toml`.
 
+## Extensions
+
+Install extension packages separately and list their importable modules in the TOML config; each extension table's `module` is required and other entries are passed as options:
+
+```toml
+[extensions.keys]
+module = "some_package.keys"
+db_path = "/var/lib/maske/keys.db"
+```
+
+An extension module provides `create_extension(name, options, config)` and may implement `authenticate(token)`, `before_request(ctx)`, `after_request(record)`, and `close()`. Authentication tries extensions in configuration order before the built-in `[apps]` keys. `before_request` runs only for requests proceeding to a provider, after validation and policy checks; its frozen context contains request metadata but **no request content**. Exceptions in authentication or `before_request` fail closed with HTTP 503; a `Rejection` stops the request with its supplied status, error, and headers. `after_request` observes stored records; hook errors are warned about without changing the response, and close-hook errors are ignored.
+
 ## Endpoints
 
 | Method | Path | Purpose |

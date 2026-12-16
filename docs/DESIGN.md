@@ -24,6 +24,8 @@ göre doğru modele yönlendirir ya da engeller ve her isteği kaydeder. MVP sen
 Kodda karşılığı: `maske/core.py` (akış), `recognizers.py` (2), `policy.py` (3), `masking.py` (4, 6),
 `providers.py` (5), `storage.py` (7), `server.py` (HTTP, panel).
 
+İsteğe bağlı uzantılar, TOML'de sıralı modüller olarak yüklenir; `authenticate` uygulamayı bulabilir, `before_request` sağlayıcıya gidecek isteği yalnızca içerik taşımayan bağlamla reddedebilir, `after_request` saklanan kaydı gözlemleyebilir ve `close` kaynakları kapatabilir. Kimlik doğrulama ve istek öncesi kancalardaki hatalar isteği kapalı biçimde reddeder; diğer kanca hataları yanıtı etkilemez.
+
 ## MVP bileşenleri
 
 | Bileşen | MVP'de ne var? | Durum |

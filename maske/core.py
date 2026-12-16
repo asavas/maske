@@ -6,7 +6,10 @@ identity -> detection -> policy -> masking -> routing -> unmasking -> notice -> 
 from __future__ import annotations
 
 import copy
+import importlib
 import json
+import sys
+import threading
 import time
 import uuid
 from collections import Counter
@@ -14,6 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .config import AppConfig, Config
+from .extensions import ExtensionError, Rejection, RequestContext
 from .masking import PLACEHOLDER_HINT, Masker, StreamUnmasker, mask_for_log
 from .notice import notice
 from .policy import BLOCK, UNSCANNED, PolicyStore
@@ -94,7 +98,7 @@ def _embedding_slots(body: dict) -> _TextSlots:
 class Gateway:
     def __init__(self, config: Config, policy_store: PolicyStore | None = None,
                  storage: BaseStorage | None = None, providers: dict[str, Provider] | None = None,
-                 telemetry: Telemetry | None = None):
+                 telemetry: Telemetry | None = None, extensions: list[object] | None = None):
         self.config = config
         self.policies = policy_store or PolicyStore(config.policy_path, config.model_locations)
         self.storage = storage if storage is not None else open_storage(config)
@@ -104,9 +108,100 @@ class Gateway:
         except Exception:
             self.storage.close()
             raise
+        try:
+            if extensions is None:
+                self._extensions = self._load_extensions(config)
+            else:
+                self._extensions = [
+                    (getattr(extension, "name", type(extension).__name__), extension)
+                    for extension in extensions
+                ]
+        except Exception as exc:
+            cleanup_errors = []
+            for resource in (self.storage, self.telemetry):
+                try:
+                    resource.close()
+                except Exception as cleanup_error:
+                    cleanup_errors.append(type(cleanup_error).__name__)
+            if cleanup_errors:
+                exc.add_note("extension startup cleanup failed: " + ", ".join(cleanup_errors))
+            raise
+        self._after_request_warned: set[int] = set()
+        self._after_request_lock = threading.Lock()
         self._sleep = time.sleep
 
     # ------------------------------------------------------------------ helpers
+
+    @staticmethod
+    def _load_extensions(config: Config) -> list[tuple[str, object]]:
+        extensions = []
+        for item in config.extensions:
+            try:
+                module = importlib.import_module(item.module)
+            except Exception as exc:
+                raise ExtensionError(
+                    f"could not import extension {item.name!r} module {item.module!r} "
+                    f"({type(exc).__name__})"
+                ) from exc
+            factory = getattr(module, "create_extension", None)
+            if not callable(factory):
+                raise ExtensionError(
+                    f"extension {item.name!r} module {item.module!r} has no create_extension factory"
+                )
+            try:
+                extension = factory(item.name, dict(item.options), config)
+            except Exception as exc:
+                raise ExtensionError(
+                    f"extension {item.name!r} factory failed ({type(exc).__name__})"
+                ) from exc
+            extensions.append((item.name, extension))
+        return extensions
+
+    def authenticate(self, token: str) -> AppConfig | None:
+        for name, extension in self._extensions:
+            try:
+                hook = getattr(extension, "authenticate", None)
+                if hook is None:
+                    continue
+                app = hook(token)
+            except Exception as exc:
+                raise ExtensionError(f"extension {name!r} authenticate failed") from exc
+            if app is not None:
+                return app
+        return self.config.app_for_key(token)
+
+    def _before_request(self, context: RequestContext, log_base: dict, headers: dict, t0: float):
+        for name, extension in self._extensions:
+            try:
+                hook = getattr(extension, "before_request", None)
+                if hook is None:
+                    continue
+                rejection = hook(context)
+            except Exception:
+                code = "extension_error"
+                response = GatewayResponse(
+                    503,
+                    {**headers},
+                    error_body("request failed in extension", "extension_error", code),
+                )
+            else:
+                if rejection is None:
+                    continue
+                code = rejection.code
+                response = GatewayResponse(
+                    rejection.status,
+                    {**headers, **rejection.headers},
+                    error_body(rejection.message, rejection.type, rejection.code),
+                )
+            self._log(
+                **log_base,
+                status=response.status,
+                error=f"rejected by extension {name}: {code}",
+                latency_total_ms=_ms(t0),
+                latency_gateway_ms=_ms(t0),
+            )
+            return response
+        return None
 
     def _headers(self, request_id: str, decision: str, model: str | None, found: Counter) -> dict[str, str]:
         headers = {"X-Gateway-Request-Id": request_id, "X-Gateway-Decision": decision}
@@ -129,6 +224,22 @@ class Gateway:
                 for attempt in stored["attempts"]
             ]
         self.storage.log(stored)
+        for index, (name, extension) in enumerate(self._extensions):
+            try:
+                hook = getattr(extension, "after_request", None)
+                if hook is None:
+                    continue
+                hook(stored)
+            except Exception as exc:
+                with self._after_request_lock:
+                    if index in self._after_request_warned:
+                        continue
+                    self._after_request_warned.add(index)
+                print(
+                    f"warning: after_request failed for extension {name} ({type(exc).__name__})",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     def _scan(self, slots: _TextSlots, thresholds: dict[str, float]):
         entities_per_slot = []
@@ -222,7 +333,8 @@ class Gateway:
 
         all_text = "\n".join(slots.texts())
         log_base = dict(
-            id=request_id, ts=iso(utc_now()), app=app.name, user_id=user, endpoint="chat",
+            id=request_id, ts=iso(utc_now()), app=app.name, key_id=app.attributes.get("key_id"),
+            user_id=user, endpoint="chat",
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=int(stream),
             request_masked=mask_for_log(_messages_for_log(original), LOG_MIN_SCORE), policy_version=policy.version,
@@ -235,6 +347,13 @@ class Gateway:
             self._log(**log_base, status=403, error=msg,
                       latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0))
             return GatewayResponse(403, headers, error_body(msg, "policy_blocked", "personal_data_blocked"))
+
+        rejection = self._before_request(
+            RequestContext(request_id, app, user, "chat", model, decision.target_model, decision.location, stream),
+            log_base, headers, t0,
+        )
+        if rejection:
+            return rejection
 
         # Mask the selected data classes in place.
         masker = Masker(reserved_text=all_text)
@@ -387,7 +506,8 @@ class Gateway:
         entities_per_slot, found = self._scan(slots, ap.min_confidence)
         decision = policy.evaluate(app.name, found, model, self.config.model_locations, "embeddings")
         log_base = dict(
-            id=request_id, ts=iso(utc_now()), app=app.name, user_id=user, endpoint="embeddings",
+            id=request_id, ts=iso(utc_now()), app=app.name, key_id=app.attributes.get("key_id"),
+            user_id=user, endpoint="embeddings",
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=0,
             request_masked=mask_for_log("\n".join(slots.texts()), LOG_MIN_SCORE), policy_version=policy.version,
@@ -398,6 +518,12 @@ class Gateway:
             msg = "request blocked by policy: " + "; ".join(decision.reasons)
             self._log(**log_base, status=403, error=msg, latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0))
             return GatewayResponse(403, headers, error_body(msg, "policy_blocked", "personal_data_blocked"))
+        rejection = self._before_request(
+            RequestContext(request_id, app, user, "embeddings", model, decision.target_model, decision.location, False),
+            log_base, headers, t0,
+        )
+        if rejection:
+            return rejection
         masker = Masker(reserved_text="\n".join(slots.texts()))
         for (container, key), ents in zip(slots.slots, entities_per_slot):
             to_mask = [e for e in ents if e.type in decision.mask_types]
@@ -427,7 +553,16 @@ class Gateway:
         try:
             self.storage.close()
         finally:
-            self.telemetry.close()
+            try:
+                self.telemetry.close()
+            finally:
+                for _, extension in self._extensions:
+                    try:
+                        close = getattr(extension, "close", None)
+                        if close is not None:
+                            close()
+                    except Exception:
+                        pass
 
 
 def _upstream_ms(attempts: list[dict]) -> float:

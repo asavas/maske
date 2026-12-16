@@ -56,9 +56,17 @@ class AppConfig:
     name: str
     key_sha256: str
     allowed_models: list[str]
+    attributes: dict[str, str] = field(default_factory=dict)
 
     def allows(self, model: str) -> bool:
         return "*" in self.allowed_models or model in self.allowed_models
+
+
+@dataclass
+class ExtensionConfig:
+    name: str
+    module: str
+    options: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -77,6 +85,7 @@ class Config:
     base_dir: str = "."
     storage_backend: str = "sqlite"
     storage_dsn_env: str = "MASKE_POSTGRES_DSN"
+    extensions: list[ExtensionConfig] = field(default_factory=list)
 
     @property
     def model_locations(self) -> dict[str, str]:
@@ -148,6 +157,20 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
     storage = raw.get("storage", {})
     policy = raw.get("policy", {})
     admin = raw.get("admin", {})
+
+    extensions: list[ExtensionConfig] = []
+    extensions_raw = raw.get("extensions", {})
+    if not isinstance(extensions_raw, dict):
+        raise ConfigError("extensions: expected a table")
+    for name, extension in extensions_raw.items():
+        if not isinstance(extension, dict):
+            raise ConfigError(f"extensions.{name}: expected a table")
+        module = extension.get("module")
+        if not isinstance(module, str):
+            raise ConfigError(f"extensions.{name}.module: expected a string")
+        extensions.append(
+            ExtensionConfig(name, module, {key: value for key, value in extension.items() if key != "module"})
+        )
 
     providers: dict[str, ProviderConfig] = {}
     for name, p in raw.get("providers", {}).items():
@@ -245,6 +268,7 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
         storage_backend=storage_backend,
         storage_dsn_env=storage_dsn_env,
         base_dir=base_dir,
+        extensions=extensions,
     )
 
 

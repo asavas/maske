@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .core import Gateway, GatewayResponse, error_body
+from .extensions import ExtensionError
 from .notice import notice
 from .storage import iso, utc_now
 
@@ -105,7 +106,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return body
 
     def _app(self):
-        app = self.gateway.config.app_for_key(self._bearer()) if self._bearer() else None
+        token = self._bearer()
+        try:
+            app = self.gateway.authenticate(token) if token else None
+        except ExtensionError:
+            self.close_connection = True
+            self._send_json(503, error_body("authentication extension failed", "extension_error", "extension_error"),
+                            {"Connection": "close"})
+            return None
         if app is None:
             self.close_connection = True  # the request body was not read
             self._send_json(401, error_body("missing or invalid application key", "authentication_error"),
