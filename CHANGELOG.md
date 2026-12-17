@@ -7,7 +7,7 @@ contain incompatible changes).
 
 ## [Unreleased]
 
-## [0.1.0] - YYYY-MM-DD
+## [0.1.0] - 2026-12-17
 
 First release. Early version, tested with synthetic data only.
 
