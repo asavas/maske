@@ -179,6 +179,8 @@ def parse_config(raw: dict, base_dir: str = ".") -> Config:
             raise ConfigError(f"providers.{name}.type: expected one of {', '.join(PROVIDER_TYPES)}")
         if ptype != "mock" and not p.get("base_url"):
             raise ConfigError(f"providers.{name}.base_url is required")
+        if "stream_include_usage" in p and not isinstance(p["stream_include_usage"], bool):
+            raise ConfigError(f"providers.{name}.stream_include_usage: expected a boolean")
         headers, headers_env = _provider_headers(name, p, ptype)
         known = {"type", "base_url", "api_key_env", "timeout_s", "headers", "headers_env"}
         providers[name] = ProviderConfig(

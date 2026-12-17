@@ -104,7 +104,7 @@ python3 -m maske keygen --prefix admin    # panel anahtarı: [admin] key_sha256
 ```
 
 1. Yerel model: `ollama pull <model>` ve `config/gateway.toml` içinde `[models.yerel] upstream_model`. Model seçimi
-   açık bir sorudur ([DESIGN.md](docs/DESIGN.md#açık-sorular)).
+   açık bir sorudur ([DESIGN.md](docs/DESIGN.md#açık-sorular)). OpenAI uyumlu sağlayıcılarda (`type = "openai_compatible"`) akışlı yanıtlarda token sayımı için `stream_include_usage` varsayılan olarak `true`'dur; eski bir sunucu `stream_options` alanını reddederse `false` yapın.
 2. Claude: `pip install anthropic`, ardından `export ANTHROPIC_API_KEY=...`. Anahtar dosyaya yazılmaz.
 3. Politika: `config/policy.example.toml` dosyasını kopyalayıp düzenleyin, `[policy] path` ile gösterin.
 4. Kontrol ve başlatma:

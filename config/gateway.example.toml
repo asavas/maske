@@ -49,6 +49,7 @@ fallbacks = "default"       # server-side refusal fallback; remove this line to 
 # type = "openai_compatible"
 # base_url = "https://api.openai.com/v1"
 # api_key_env = "OPENAI_API_KEY"
+# stream_include_usage = true   # set to false if an older server rejects stream_options
 
 # Example: route through Portkey's open-source gateway (default port 8787).
 # Provider credentials use Authorization; the Portkey key is read from the environment.

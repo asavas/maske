@@ -135,7 +135,17 @@ class OpenAIStub(_StubBase):
             self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
         end = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": body["model"],
                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-        self.wfile.write(b"data: " + json.dumps(end).encode() + b"\n\ndata: [DONE]\n\n")
+        usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        if body["model"] == "usage-on-choice":
+            end["usage"] = usage
+            self.wfile.write(b"data: " + json.dumps(end).encode() + b"\n\n")
+        else:
+            self.wfile.write(b"data: " + json.dumps(end).encode() + b"\n\n")
+            if (body.get("stream_options") or {}).get("include_usage"):
+                usage_chunk = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": body["model"],
+                               "choices": [], "usage": usage}
+                self.wfile.write(b"data: " + json.dumps(usage_chunk).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
 
 
 class AnthropicStub(_StubBase):

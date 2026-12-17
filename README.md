@@ -53,7 +53,7 @@ The admin panel is at <http://127.0.0.1:8080/admin> with demo password `demo-adm
 
 ## Configuration
 
-Gateway configuration is TOML. Provider tables define a provider `type`, `base_url` where required, timeout, and optional environment-variable names for API keys. Provider secrets are read from the environment, not stored in TOML. Model tables map application-facing names to upstream models and specify `provider`, `location` (`local` or `external`), and optionally `kind` (`chat` or `embeddings`), `retries`, `retry_backoff_ms`, and ordered `fallbacks`. A fallback must have the same location and kind as the primary model. Application tables store a `key_sha256` hash and `allowed_models`.
+Gateway configuration is TOML. Provider tables define a provider `type`, `base_url` where required, timeout, and optional environment-variable names for API keys. Provider secrets are read from the environment, not stored in TOML. For `openai_compatible` providers, `stream_include_usage` defaults to `true` to request token counts on streamed responses; set it to `false` if an older server rejects `stream_options`. Model tables map application-facing names to upstream models and specify `provider`, `location` (`local` or `external`), and optionally `kind` (`chat` or `embeddings`), `retries`, `retry_backoff_ms`, and ordered `fallbacks`. A fallback must have the same location and kind as the primary model. Application tables store a `key_sha256` hash and `allowed_models`.
 
 Storage defaults to SQLite. Set `[storage].backend = "postgres"` to use optional PostgreSQL, and use `dsn_env` to name the environment variable containing the DSN. `store_content` can be `masked` or `none`.
 

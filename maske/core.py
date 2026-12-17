@@ -318,6 +318,8 @@ class Gateway:
         model = body.get("model")
         if not isinstance(body.get("messages"), list) or not body["messages"]:
             return GatewayResponse(400, body=error_body("'messages' must be a non-empty list", "invalid_request_error"))
+        if body.get("stream_options") is not None and not isinstance(body.get("stream_options"), dict):
+            return GatewayResponse(400, body=error_body("'stream_options' must be an object", "invalid_request_error"))
         problem = self._check_model(app, model, "chat")
         if problem:
             return problem
@@ -371,6 +373,7 @@ class Gateway:
             headers["X-Gateway-AI-Notice"] = "1"
 
         if stream:
+            include_usage = bool((body.get("stream_options") or {}).get("include_usage", False))
             target, result, attempts, error = self._run_models(
                 decision.target_model,
                 lambda candidate: self.providers[candidate.provider].chat_stream(body, candidate.upstream_model),
@@ -386,7 +389,8 @@ class Gateway:
             log_base["routed_model"] = target.name
             self._set_serving_model(headers, target, decision.target_model)
             return self._chat_stream(target, result[0], result[1], attempts,
-                                     masker if unmasker_active else None, notice_text, headers, log_base, t0)
+                                     masker if unmasker_active else None, notice_text, headers, log_base, t0,
+                                     include_usage=include_usage)
 
         target, result, attempts, error = self._run_models(
             decision.target_model,
@@ -423,7 +427,8 @@ class Gateway:
                   latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
         return GatewayResponse(200, headers, result)
 
-    def _chat_stream(self, target, upstream, first, attempts, masker, notice_text, headers, log_base, t0) -> GatewayResponse:
+    def _chat_stream(self, target, upstream, first, attempts, masker, notice_text, headers, log_base, t0,
+                     *, include_usage: bool = False) -> GatewayResponse:
         def events() -> Iterator[bytes]:
             unmaskers: dict[int, StreamUnmasker] = {}
             collected: list[str] = []
@@ -455,7 +460,13 @@ class Gateway:
                                 delta["content"] = (delta.get("content") or "") + rest
                         if delta.get("content"):
                             collected.append(delta["content"])
-                    yield _sse(chunk)
+                    if include_usage:
+                        yield _sse(chunk)
+                    else:
+                        had_usage = "usage" in chunk
+                        chunk.pop("usage", None)
+                        if chunk.get("choices") or not had_usage:
+                            yield _sse(chunk)
                     t_next = time.perf_counter()
                     chunk = next(upstream, None)
                     elapsed = _ms(t_next)

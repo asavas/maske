@@ -113,6 +113,13 @@ class MockProvider(Provider):
 
 
 class OpenAICompatibleProvider(Provider):
+    def __init__(self, config: ProviderConfig):
+        super().__init__(config)
+        stream_include_usage = config.options.get("stream_include_usage", True)
+        if not isinstance(stream_include_usage, bool):
+            raise ValueError(f"provider {config.name!r}: stream_include_usage must be a boolean")
+        self._stream_include_usage = stream_include_usage
+
     def _request(self, path: str, payload: dict) -> urllib.request.Request:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.config.api_key:
@@ -152,7 +159,12 @@ class OpenAICompatibleProvider(Provider):
             return json.loads(resp.read())
 
     def chat_stream(self, body: dict, upstream_model: str) -> Iterator[dict]:
+        stream_options = body.get("stream_options")
+        if stream_options is not None and not isinstance(stream_options, dict):
+            raise UpstreamError(400, "'stream_options' must be an object")
         payload = {**body, "model": upstream_model, "stream": True}
+        if self._stream_include_usage:
+            payload["stream_options"] = {**(stream_options or {}), "include_usage": True}
         resp = self._open(self._request("/chat/completions", payload))
         with resp:
             for raw in resp:

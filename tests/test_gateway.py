@@ -488,5 +488,159 @@ class AnthropicOptionsTest(unittest.TestCase):
             gw.close()
 
 
+def _sse_chunks(sse: str | bytes) -> list[dict]:
+    if isinstance(sse, bytes):
+        sse = sse.decode("utf-8")
+    chunks = []
+    for line in sse.splitlines():
+        if line.startswith("data: "):
+            data = line[6:].strip()
+            if data != "[DONE]":
+                chunks.append(json.loads(data))
+    return chunks
+
+
+class StreamUsageTest(unittest.TestCase):
+    def test_stream_requests_include_usage_and_records_tokens(self):
+        gw = GatewayFixture()
+        try:
+            body = {
+                "model": "external",
+                "stream": True,
+                "stream_options": {"continuous_usage_stats": True},
+                "messages": [{"role": "user", "content": "hello"}],
+            }
+            status, _, raw_sse = gw.request("POST", "/v1/chat/completions", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(stream_text(raw_sse.decode("utf-8")), "Echo: hello")
+
+            sent = gw.openai_received[-1]["body"]
+            self.assertEqual(sent["stream_options"], {"continuous_usage_stats": True, "include_usage": True})
+
+            gw.storage.flush()
+            row = gw.storage.rows()[-1]
+            self.assertEqual(row["prompt_tokens"], 7)
+            self.assertEqual(row["completion_tokens"], 3)
+        finally:
+            gw.close()
+
+    def test_stream_hides_usage_when_client_did_not_request_it(self):
+        gw = GatewayFixture()
+        try:
+            status, _, sse = gw.chat("hello", stream=True)
+            self.assertEqual(status, 200)
+            chunks = _sse_chunks(sse)
+            self.assertTrue(all(chunk.get("choices") for chunk in chunks))
+            self.assertTrue(all("usage" not in chunk for chunk in chunks))
+
+            gw.storage.flush()
+            row = gw.storage.rows()[-1]
+            self.assertEqual(row["prompt_tokens"], 7)
+            self.assertEqual(row["completion_tokens"], 3)
+        finally:
+            gw.close()
+
+    def test_stream_strips_usage_from_choice_chunk_when_unrequested(self):
+        gw = GatewayFixture(
+            extra_models={"usage-choice": {"provider": "ext", "upstream_model": "usage-on-choice",
+                                           "location": "external"}},
+        )
+        try:
+            status, _, sse = gw.chat("hello", model="usage-choice", stream=True)
+            self.assertEqual(status, 200)
+            chunks = _sse_chunks(sse)
+            self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+            self.assertTrue(all("usage" not in chunk for chunk in chunks))
+
+            gw.storage.flush()
+            row = gw.storage.rows()[-1]
+            self.assertEqual(row["prompt_tokens"], 7)
+            self.assertEqual(row["completion_tokens"], 3)
+        finally:
+            gw.close()
+
+    def test_stream_forwards_usage_chunk_when_client_requests_include_usage(self):
+        gw = GatewayFixture()
+        try:
+            body = {
+                "model": "external",
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "messages": [{"role": "user", "content": "hello"}],
+            }
+            status, _, sse = gw.request("POST", "/v1/chat/completions", body)
+            self.assertEqual(status, 200)
+            chunks = _sse_chunks(sse)
+            self.assertEqual(chunks[-1]["choices"], [])
+            self.assertEqual(chunks[-1]["usage"], {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10})
+        finally:
+            gw.close()
+
+    def test_stream_include_usage_false_leaves_stream_options_untouched(self):
+        from helpers import start_stub, OpenAIStub
+        stub, received, url = start_stub(OpenAIStub)
+        gw = GatewayFixture(
+            extra_providers={"ext-no-usage": {"type": "openai_compatible", "base_url": url + "/v1",
+                                              "stream_include_usage": False}},
+            extra_models={"ext-no-usage": {"provider": "ext-no-usage", "upstream_model": "ext-model",
+                                           "location": "external"}},
+        )
+        try:
+            status, _, _ = gw.chat("hello", model="ext-no-usage", stream=True)
+            self.assertEqual(status, 200)
+            self.assertNotIn("stream_options", received[-1]["body"])
+        finally:
+            gw.close()
+            stub.shutdown()
+            stub.server_close()
+
+    def test_non_boolean_stream_include_usage_raises_value_error(self):
+        from maske.config import ConfigError, ProviderConfig, parse_config
+        from maske.providers import OpenAICompatibleProvider
+
+        cfg = ProviderConfig(name="p", type="openai_compatible", base_url="http://127.0.0.1:9/v1",
+                             options={"stream_include_usage": "true"})
+        with self.assertRaises(ValueError):
+            OpenAICompatibleProvider(cfg)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                parse_config({
+                    "storage": {"path": os.path.join(tmp, "db.sqlite3")},
+                    "policy": {"path": os.path.join(tmp, "policy.toml")},
+                    "providers": {"p": {"type": "openai_compatible", "base_url": "http://127.0.0.1:9/v1",
+                                        "stream_include_usage": "true"}},
+                    "models": {"m": {"provider": "p", "location": "external"}},
+                    "apps": {"a": {"key_sha256": "0" * 64, "allowed_models": ["*"]}},
+                }, base_dir=tmp)
+
+    def test_non_dict_stream_options_returns_400(self):
+        from maske.config import ProviderConfig
+        from maske.providers import OpenAICompatibleProvider, UpstreamError
+
+        gw = GatewayFixture()
+        try:
+            body = {
+                "model": "external",
+                "stream": True,
+                "stream_options": "invalid",
+                "messages": [{"role": "user", "content": "hello"}],
+            }
+            status, _, data = gw.request("POST", "/v1/chat/completions", body)
+            self.assertEqual(status, 400)
+            self.assertEqual(json.loads(data)["error"]["type"], "invalid_request_error")
+            self.assertEqual(gw.openai_received, [])
+        finally:
+            gw.close()
+
+        provider = OpenAICompatibleProvider(ProviderConfig(
+            name="p", type="openai_compatible", base_url="http://127.0.0.1:9/v1",
+        ))
+        with self.assertRaises(UpstreamError) as ctx:
+            next(provider.chat_stream({"messages": [{"role": "user", "content": "hi"}],
+                                       "stream_options": "invalid"}, "m"))
+        self.assertEqual(ctx.exception.status, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
