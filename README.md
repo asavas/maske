@@ -25,6 +25,8 @@ pip install ".[anthropic]"
 
 The `postgres`, `otel`, and `anthropic` extras add the optional PostgreSQL driver, OpenTelemetry SDK/exporter, and provider SDK respectively. A local model server is a separate service.
 
+Versioned wheels are published as assets on GitHub Releases; see [RELEASING.md](RELEASING.md) and [CHANGELOG.md](CHANGELOG.md).
+
 Build a Docker image from the repository root. The image defaults to the `postgres` extra; select extras at build time:
 
 ```bash
