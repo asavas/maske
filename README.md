@@ -59,7 +59,7 @@ Gateway configuration is TOML. Provider tables define a provider `type`, `base_u
 
 Storage defaults to SQLite. Set `[storage].backend = "postgres"` to use optional PostgreSQL, and use `dsn_env` to name the environment variable containing the DSN. `store_content` can be `masked` or `none`.
 
-Policy is a separate TOML file. It defines confidence thresholds, per-location defaults and rules for the classes `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, and `UNSCANNED`, plus local fallback models and placeholder/notice options. The policy is reloaded when the file changes. See [`config/policy.example.toml`](config/policy.example.toml) and [`config/gateway.example.toml`](config/gateway.example.toml).
+Policy is a separate TOML file. It defines confidence thresholds, per-location defaults and rules for the classes `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, `ADDRESS`, and `UNSCANNED`, plus local fallback models and placeholder/notice options. The policy is reloaded when the file changes. See [`config/policy.example.toml`](config/policy.example.toml) and [`config/gateway.example.toml`](config/gateway.example.toml).
 
 Generate a key and its SHA-256 hash with `python3 -m maske keygen`; put the hash in the configuration and give the key to its application. Validate gateway and policy configuration with `python3 -m maske check --config config/gateway.toml`.
 

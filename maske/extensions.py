@@ -7,11 +7,16 @@ object implementing any of these optional hooks:
 * ``authenticate(token: str) -> AppConfig | None``.
 * ``before_request(ctx: RequestContext) -> Rejection | None``. The frozen
   ``RequestContext`` contains request metadata only, never request content.
+* ``recognize(text: str) -> list[Entity]`` adds extra entity candidates for one
+  request text. Every item must be an ``Entity`` whose ``type`` is one of
+  ``ENTITY_TYPES``; the candidates take part in the usual overlap resolution
+  with the built-in recognizers.
 * ``after_request(record: dict) -> None`` observes the sanitized record sent
   to storage.
 * ``close() -> None`` releases extension resources.
 
-Authentication and ``before_request`` fail closed when a hook raises;
+Authentication, ``before_request`` and ``recognize`` fail closed when a hook
+raises or returns a wrong value;
 ``after_request`` failures are warned about without affecting the request,
 and ``close`` failures are ignored.
 """

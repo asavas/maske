@@ -2,7 +2,7 @@
 # Changes apply on the next request, without a restart. A file that does not parse is
 # rejected and the previous policy stays in force (shown on /healthz and the dashboard).
 #
-# Data classes: TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON, UNSCANNED (images, files,
+# Data classes: TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON, ADDRESS, UNSCANNED (images, files,
 #               anything the recognizers cannot read)
 # Locations:    local (model runs inside the organisation), external (outside)
 # Actions:      allow, mask, route_local (external only), block

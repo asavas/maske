@@ -160,7 +160,7 @@ Politika TOML dosyasıdır ve dosya her değiştiğinde **yeniden başlatmadan**
 
 | Kavram | Değerler |
 | --- | --- |
-| Veri sınıfı | `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, `UNSCANNED` (görsel ve dosya gibi okunamayan içerik) |
+| Veri sınıfı | `TCKN`, `VKN`, `IBAN`, `PHONE`, `EMAIL`, `PLATE`, `PERSON`, `ADDRESS`, `UNSCANNED` (görsel ve dosya gibi okunamayan içerik) |
 | Model konumu | `local` (kurum içinde), `external` (kurum dışında) |
 | Karar | `allow`, `mask`, `route_local` (yalnız dış model için), `block` |
 

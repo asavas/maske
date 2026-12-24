@@ -20,11 +20,12 @@ PHONE = "PHONE"
 EMAIL = "EMAIL"
 PLATE = "PLATE"
 PERSON = "PERSON"
+ADDRESS = "ADDRESS"
 
-ENTITY_TYPES = (TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON)
+ENTITY_TYPES = (TCKN, VKN, IBAN, PHONE, EMAIL, PLATE, PERSON, ADDRESS)
 
 # Entity types whose detection is weak by design (dictionary, not checksum).
-LOW_CONFIDENCE_TYPES = frozenset({PERSON})
+LOW_CONFIDENCE_TYPES = frozenset({PERSON, ADDRESS})
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,28 @@ _WORD_RE = re.compile(rf"(?<![\w]){_NAME_WORD}")
 _PERSON_RE = re.compile(rf"({_NAME_WORD})((?:\s+{_NAME_WORD}){{1,2}})(?![\w])")
 _HONORIFIC_RE = re.compile(rf"(?:Sayın|Sn\.|Bay|Bayan|Dr\.|Av\.)\s+({_NAME_WORD}(?:\s+{_NAME_WORD}){{0,2}})")
 
+# Words that make the capitalized words before them an organization or a place
+# ("Deniz Holding", "Lale Mahallesi"). Words that are also common surnames stay out.
+_NOT_SURNAMES = frozenset("""
+    Holding Grup Grubu Sanayi Ticaret Limited Anonim Şirket Şirketi Şirketler Şirketleri
+    Bankası Sigorta Vakfı Derneği Kooperatifi Belediyesi Üniversitesi Lisesi Okulu İlkokulu Ortaokulu
+    Hastanesi Eczanesi Oteli Restoranı Mağazası Market Marketi
+    Mahallesi Caddesi Sokağı Sokak Bulvarı Meydanı Sitesi Apartmanı Parkı Köprüsü
+""".split())
+
+
+def _name_end(text: str, start: int, end: int) -> int | None:
+    """Cut a name candidate before an organization or place word.
+
+    Two name words in front of it are still masked ("Ayşe Yılmaz Holding" ->
+    "Ayşe Yılmaz"); with fewer the candidate is dropped (None).
+    """
+    words = list(_WORD_RE.finditer(text, start, end))
+    for i, word in enumerate(words):
+        if word.group(0) in _NOT_SURNAMES:
+            return words[i - 1].end() if i >= 2 else None
+    return end
+
 
 def _find_person(text: str):
     # Every capitalized word is tried as a first name, so that a capitalized word in
@@ -215,10 +238,58 @@ def _find_person(text: str):
     for word in _WORD_RE.finditer(text):
         if word.group(0) in FIRST_NAMES:
             m = _PERSON_RE.match(text, word.start())
-            if m:
-                yield Entity(PERSON, m.start(), m.end(), m.group(0), 0.6)
+            end = _name_end(text, m.start(), m.end()) if m else None
+            if end is not None:
+                yield Entity(PERSON, m.start(), end, text[m.start():end], 0.6)
     for m in _HONORIFIC_RE.finditer(text):
-        yield Entity(PERSON, m.start(1), m.end(1), m.group(1), 0.55)
+        end = _name_end(text, m.start(1), m.end(1))
+        if end is not None:
+            yield Entity(PERSON, m.start(1), end, text[m.start(1):end], 0.55)
+
+
+# --------------------------------------------------------------------------- address
+
+# Street markers (case-insensitive, Turkish letters, optional trailing dot).
+_ADDR_MARKER = (
+    r"(?i:Mahallesi|Mah|Mh|Caddesi|Cad|Cd|Sokağı|Sokak|Sok|Sk|Bulvarı|Blv|Bulv|Meydanı|Sitesi|Apartmanı|Apt)\.?"
+)
+# A street part: 1-3 capitalized words (or numbers like "1453." and "II.") before the marker.
+_ADDR_WORD = rf"[{_UPPER}ÂÎÛ][{_LOWER}âîû]*"
+_ADDR_DIGITS = r"(?:\d{1,4}|[IVX]{1,5})\."
+_ADDR_STREET_PART = rf"(?:{_ADDR_WORD}|{_ADDR_DIGITS})(?:\s+(?:{_ADDR_WORD}|{_ADDR_DIGITS})){{0,2}}\s+{_ADDR_MARKER}"
+# At most four street parts: an unbounded repeat made matching quadratic on long marker-only texts.
+_ADDR_STREET = rf"(?:{_ADDR_STREET_PART})(?:(?:\s*,\s*|\s+)(?:{_ADDR_STREET_PART})){{0,3}}"
+# Number part: "No:12", "No: 12/3", "No.12", "No 12A", optionally with floor/apartment.
+_ADDR_NO = r"(?i:No)(?::\s*|\.\s*|\s+)\d{1,5}(?:/\d{0,3}[A-Za-z]?)?[A-Za-z]?"
+_ADDR_EXTRA = r"(?:[,\s]+(?i:Kat|Daire|D)\.?\s*:?\s*\d{1,3}[A-Za-z]?)"
+_ADDR_NUMBER = rf"{_ADDR_NO}{_ADDR_EXTRA}*"
+# Postal code: 5 digits from 01000 to 81999.
+_ADDR_POSTAL = r"(?:0\d{4}|[1-7]\d{4}|8[01]\d{3})"
+# District/Province: 1-3 capitalized words, joined by "/", " " or ", ".
+_ADDR_PLACE = rf"{_ADDR_WORD}(?:\s*/\s*|,\s+|\s+){_ADDR_WORD}(?:\s*,\s+{_ADDR_WORD})?"
+
+_ADDR_RE = re.compile(
+    rf"(?<![\w])"
+    rf"(?P<street>{_ADDR_STREET})"
+    rf"(?:\s*,\s*|\s+)"
+    rf"(?P<tail>{_ADDR_NUMBER}|{_ADDR_POSTAL})"
+    rf"(?:{_ADDR_EXTRA})?"
+    rf"(?:\s+,?\s*(?P<place>{_ADDR_PLACE}))?"
+    rf"(?![\w])"
+)
+
+
+def _find_address(text: str):
+    for m in _ADDR_RE.finditer(text):
+        street_parts = len(re.findall(_ADDR_MARKER, m.group("street"), flags=re.IGNORECASE))
+        tail = m.group("tail")
+        if tail.startswith("No"):
+            # Street part(s) + number part.
+            score = 0.8 if street_parts >= 2 else 0.7
+        else:
+            # Street part + postal code.
+            score = 0.8
+        yield Entity(ADDRESS, m.start(), m.end(), m.group(0), score)
 
 
 _FINDERS = {
@@ -229,14 +300,17 @@ _FINDERS = {
     EMAIL: _find_email,
     PLATE: _find_plate,
     PERSON: _find_person,
+    ADDRESS: _find_address,
 }
 
 
-def detect(text: str, types: tuple[str, ...] | None = None, min_score: float = 0.0) -> list[Entity]:
-    """Return non-overlapping entities sorted by position."""
+def detect_with(text: str, extra: list[Entity], types: tuple[str, ...] | None = None,
+                min_score: float = 0.0) -> list[Entity]:
+    """Like :func:`detect`, but ``extra`` candidates take part in the same overlap
+    resolution: candidates are ranked by score, then by length, then by position."""
     if not text:
         return []
-    candidates: list[Entity] = []
+    candidates: list[Entity] = list(extra)
     for entity_type in types or ENTITY_TYPES:
         candidates.extend(e for e in _FINDERS[entity_type](text) if e.score >= min_score)
     candidates.sort(key=lambda e: (-e.score, -(e.end - e.start), e.start))
@@ -246,3 +320,8 @@ def detect(text: str, types: tuple[str, ...] | None = None, min_score: float = 0
             chosen.append(cand)
     chosen.sort(key=lambda e: e.start)
     return chosen
+
+
+def detect(text: str, types: tuple[str, ...] | None = None, min_score: float = 0.0) -> list[Entity]:
+    """Return non-overlapping entities sorted by position."""
+    return detect_with(text, [], types, min_score)

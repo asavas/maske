@@ -82,6 +82,17 @@ class DetectTest(unittest.TestCase):
     def test_person_with_suffix(self):
         self.assertIn((PERSON, "Ayşe Yılmaz"), types("Ayşe Yılmaz'ın dosyası"))
 
+    def test_organization_or_place_is_not_a_person(self):
+        for text in ("Deniz Holding'in müdürü", "Mert Grubu ile toplantı", "Deniz Sanayi ve Ticaret Limited Şirketi",
+                     "Lale Mahallesi'ndeki şube", "Sayın Mert Holding yetkilisi"):
+            with self.subTest(text=text):
+                self.assertNotIn(PERSON, [t for t, _ in types(text)])
+
+    def test_full_name_before_organization_word_is_still_masked(self):
+        self.assertEqual(types("Ayşe Yılmaz Holding"), [(PERSON, "Ayşe Yılmaz")])
+        self.assertEqual(types("Sayın Ayşe Yılmaz Vakfı"), [(PERSON, "Ayşe Yılmaz")])
+        self.assertEqual(types("Koray Holding Ayşe Yılmaz"), [(PERSON, "Ayşe Yılmaz")])
+
     def test_turkish_uppercase_context(self):
         self.assertEqual(detect("KİMLİK NO: 10000000146")[0].score, 0.99)
 

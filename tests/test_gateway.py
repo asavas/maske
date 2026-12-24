@@ -72,6 +72,28 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(sent["messages"][-1]["content"], "Ödemeyi <IBAN_1> hesabına yapın, e-posta <EMAIL_1>")
         self.assertEqual(data["choices"][0]["message"]["content"], "Echo: " + text)
 
+    def test_placeholder_hint_joins_existing_system_message(self):
+        text = f"Ödemeyi {IBAN} hesabına yapın"
+        messages = [{"role": "system", "content": "Yalnız SQL yaz."}, {"role": "user", "content": text}]
+        status, _, data = self.gw.chat(text, messages=messages)
+        self.assertEqual(status, 200)
+        sent = self.gw.openai_received[-1]["body"]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user"])  # no extra system message
+        self.assertTrue(sent[0]["content"].startswith("Yalnız SQL yaz.\n\n"))
+        self.assertIn("<PERSON_2>", sent[0]["content"])  # the hint text
+        self.assertEqual(sent[1]["content"], "Ödemeyi <IBAN_1> hesabına yapın")
+        self.assertEqual(data["choices"][0]["message"]["content"], "Echo: " + text)
+
+    def test_placeholder_hint_joins_system_content_parts(self):
+        text = f"Ödemeyi {IBAN} hesabına yapın"
+        messages = [{"role": "developer", "content": [{"type": "text", "text": "Kısa yanıtla."}]},
+                    {"role": "user", "content": text}]
+        self.assertEqual(self.gw.chat(text, messages=messages)[0], 200)
+        sent = self.gw.openai_received[-1]["body"]["messages"]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0]["content"][0]["text"], "Kısa yanıtla.")
+        self.assertIn("placeholders", sent[0]["content"][-1]["text"])
+
     def test_tckn_routes_to_local_model(self):
         text = f"Kimlik numaram {TCKN}"
         status, headers, data = self.gw.chat(text)

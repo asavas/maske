@@ -22,7 +22,7 @@ from .masking import PLACEHOLDER_HINT, Masker, StreamUnmasker, mask_for_log
 from .notice import notice
 from .policy import BLOCK, UNSCANNED, PolicyStore
 from .providers import Provider, UpstreamError, build_providers, text_of
-from .recognizers import detect
+from .recognizers import ENTITY_TYPES, Entity, detect, detect_with
 from .storage import BaseStorage, iso, open_storage, utc_now
 from .telemetry import Telemetry, open_telemetry
 
@@ -57,6 +57,28 @@ class _TextSlots:
 
     def texts(self) -> list[str]:
         return [c[k] for c, k in self.slots]
+
+
+def _add_placeholder_hint(messages: list) -> None:
+    """Append the placeholder hint to the first system/developer message.
+
+    A separate system message placed before the application's own one changes the prompt the
+    application tested (and some chat templates only honour one system message), so the hint
+    goes at the end of the existing instructions; only when there are none is a system message
+    inserted.
+    """
+    for m in messages:
+        if not isinstance(m, dict) or m.get("role") not in ("system", "developer"):
+            continue
+        content = m.get("content")
+        if isinstance(content, str):
+            m["content"] = f"{content}\n\n{PLACEHOLDER_HINT}" if content else PLACEHOLDER_HINT
+            return
+        if isinstance(content, list):
+            content.append({"type": "text", "text": PLACEHOLDER_HINT})
+            return
+        break
+    messages.insert(0, {"role": "system", "content": PLACEHOLDER_HINT})
 
 
 def _chat_slots(body: dict) -> _TextSlots:
@@ -241,11 +263,41 @@ class Gateway:
                     flush=True,
                 )
 
+    def _recognize(self, text: str) -> list[Entity]:
+        """Collect ``recognize`` hook candidates for one text; fail closed on bad output."""
+        extra: list[Entity] = []
+        for name, extension in self._extensions:
+            hook = getattr(extension, "recognize", None)
+            if hook is None:
+                continue
+            try:
+                items = hook(text)
+            except Exception as exc:
+                raise ExtensionError(f"extension {name!r} recognize failed") from exc
+            if not isinstance(items, list):
+                raise ExtensionError(f"extension {name!r} recognize returned a non-list")
+            for item in items:
+                if not isinstance(item, Entity) or item.type not in ENTITY_TYPES:
+                    raise ExtensionError(f"extension {name!r} recognize returned an invalid entity")
+            extra.extend(items)
+        return extra
+
+    def _log_mask(self, text: str, min_score: float = 0.5) -> str:
+        """mask_for_log with extension recognizers; if a hook fails, nothing of the text is stored."""
+        if not text:
+            return text
+        try:
+            extra = self._recognize(text)
+        except ExtensionError:
+            return "[redacted]"
+        return mask_for_log(text, min_score, extra)
+
     def _scan(self, slots: _TextSlots, thresholds: dict[str, float]):
         entities_per_slot = []
         found: Counter[str] = Counter()
         for text in slots.texts():
-            ents = [e for e in detect(text) if e.score >= thresholds.get(e.type, 0.5)]
+            ents = [e for e in detect_with(text, self._recognize(text))
+                    if e.score >= thresholds.get(e.type, 0.5)]
             entities_per_slot.append(ents)
             found.update(e.type for e in ents)
         if slots.unscanned:
@@ -288,7 +340,7 @@ class Gateway:
                     attempts.append({
                         "model": candidate_name,
                         "status": exc.status,
-                        "error": mask_for_log(exc.message, LOG_MIN_SCORE)[:300],
+                        "error": self._log_mask(exc.message, LOG_MIN_SCORE)[:300],
                         "ms": _ms(started),
                         "_start_ns": attempt_start_ns,
                     })
@@ -330,7 +382,12 @@ class Gateway:
         body = copy.deepcopy(body)
         stream = bool(body.pop("stream", False))
         slots = _chat_slots(body)
-        entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        try:
+            entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        except ExtensionError:
+            return GatewayResponse(
+                503, body=error_body("request failed in extension", "extension_error", "recognizer_error")
+            )
         decision = policy.evaluate(app.name, found, model, self.config.model_locations, "chat")
 
         all_text = "\n".join(slots.texts())
@@ -339,7 +396,7 @@ class Gateway:
             user_id=user, endpoint="chat",
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=int(stream),
-            request_masked=mask_for_log(_messages_for_log(original), LOG_MIN_SCORE), policy_version=policy.version,
+            request_masked=self._log_mask(_messages_for_log(original), LOG_MIN_SCORE), policy_version=policy.version,
             _start_ns=start_ns, _traceparent=traceparent,
         )
         headers = self._headers(request_id, decision.action, decision.target_model, found)
@@ -364,7 +421,7 @@ class Gateway:
             if to_mask:
                 container[key] = masker.mask(container[key], to_mask)
         if masker.mapping_size and ap.placeholder_hint:
-            body["messages"].insert(0, {"role": "system", "content": PLACEHOLDER_HINT})
+            _add_placeholder_hint(body["messages"])
         unmasker_active = ap.unmask and masker.mapping_size > 0
 
         first_turn = not any(m.get("role") == "assistant" for m in body["messages"])
@@ -382,7 +439,7 @@ class Gateway:
             if error:
                 up_ms = _upstream_ms(attempts)
                 self._log(**log_base, attempts=attempts, status=error.status,
-                          error=mask_for_log(error.message, LOG_MIN_SCORE),
+                          error=self._log_mask(error.message, LOG_MIN_SCORE),
                           latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
                 return GatewayResponse(error.status if error.status >= 400 else 502, headers,
                                        error_body(error.message, "upstream_error"))
@@ -399,7 +456,7 @@ class Gateway:
         up_ms = _upstream_ms(attempts)
         if error:
             self._log(**log_base, attempts=attempts, status=error.status,
-                      error=mask_for_log(error.message, LOG_MIN_SCORE),
+                      error=self._log_mask(error.message, LOG_MIN_SCORE),
                       latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
             return GatewayResponse(error.status if error.status >= 400 else 502, headers,
                                    error_body(error.message, "upstream_error"))
@@ -422,7 +479,7 @@ class Gateway:
 
         usage = result.get("usage") or {}
         response_text = "\n".join(text_of((c.get("message") or {}).get("content")) for c in result.get("choices", []))
-        self._log(**log_base, attempts=attempts, status=200, response_masked=mask_for_log(response_text, LOG_MIN_SCORE),
+        self._log(**log_base, attempts=attempts, status=200, response_masked=self._log_mask(response_text, LOG_MIN_SCORE),
                   prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
                   latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
         return GatewayResponse(200, headers, result)
@@ -480,7 +537,7 @@ class Gateway:
                                 "choices": [{"index": 0, "delta": {"content": tail}, "finish_reason": None}]})
                 yield b"data: [DONE]\n\n"
             except UpstreamError as exc:
-                status, error = exc.status, mask_for_log(exc.message, LOG_MIN_SCORE)
+                status, error = exc.status, self._log_mask(exc.message, LOG_MIN_SCORE)
                 attempts[-1]["status"] = exc.status
                 attempts[-1]["error"] = error[:300]
                 yield _sse(error_body(exc.message, "upstream_error"))
@@ -490,7 +547,7 @@ class Gateway:
                     masker.clear()
                 total = _ms(t0)
                 self._log(**log_base, attempts=attempts, status=status, error=error,
-                          response_masked=mask_for_log("".join(collected), LOG_MIN_SCORE),
+                          response_masked=self._log_mask("".join(collected), LOG_MIN_SCORE),
                           prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
                           latency_total_ms=total, latency_gateway_ms=total - upstream_ms)
 
@@ -514,14 +571,19 @@ class Gateway:
         ap = policy.for_app(app.name)
         body = copy.deepcopy(body)
         slots = _embedding_slots(body)
-        entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        try:
+            entities_per_slot, found = self._scan(slots, ap.min_confidence)
+        except ExtensionError:
+            return GatewayResponse(
+                503, body=error_body("request failed in extension", "extension_error", "recognizer_error")
+            )
         decision = policy.evaluate(app.name, found, model, self.config.model_locations, "embeddings")
         log_base = dict(
             id=request_id, ts=iso(utc_now()), app=app.name, key_id=app.attributes.get("key_id"),
             user_id=user, endpoint="embeddings",
             requested_model=model, routed_model=decision.target_model, location=decision.location,
             decision=decision.action, reasons=decision.reasons, entities=dict(found), stream=0,
-            request_masked=mask_for_log("\n".join(slots.texts()), LOG_MIN_SCORE), policy_version=policy.version,
+            request_masked=self._log_mask("\n".join(slots.texts()), LOG_MIN_SCORE), policy_version=policy.version,
             _start_ns=start_ns, _traceparent=traceparent,
         )
         headers = self._headers(request_id, decision.action, decision.target_model, found)
@@ -548,7 +610,7 @@ class Gateway:
         up_ms = _upstream_ms(attempts)
         if error:
             self._log(**log_base, attempts=attempts, status=error.status,
-                      error=mask_for_log(error.message, LOG_MIN_SCORE),
+                      error=self._log_mask(error.message, LOG_MIN_SCORE),
                       latency_total_ms=_ms(t0), latency_gateway_ms=_ms(t0) - up_ms)
             return GatewayResponse(error.status if error.status >= 400 else 502, headers,
                                    error_body(error.message, "upstream_error"))
