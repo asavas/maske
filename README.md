@@ -4,7 +4,7 @@ English · [Türkçe](README.tr.md)
 
 [![tests](https://github.com/asavas/maske/actions/workflows/tests.yml/badge.svg)](https://github.com/asavas/maske/actions/workflows/tests.yml)
 
-Maske is an OpenAI-compatible gateway that detects and masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, vehicle plate, and person name), routes requests to local or external models by policy, and keeps a masked audit log. This is an early v0.1 project, tested with synthetic data only.
+Maske is an OpenAI-compatible gateway that detects and masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, vehicle plate, person name, and street address), routes requests to local or external models by policy, and keeps a masked audit log. This is an early v0.2 project, tested with synthetic data only.
 
 ## How it works
 
@@ -73,7 +73,7 @@ module = "some_package.keys"
 db_path = "/var/lib/maske/keys.db"
 ```
 
-An extension module provides `create_extension(name, options, config)` and may implement `authenticate(token)`, `before_request(ctx)`, `after_request(record)`, and `close()`. Authentication tries extensions in configuration order before the built-in `[apps]` keys. `before_request` runs only for requests proceeding to a provider, after validation and policy checks; its frozen context contains request metadata but **no request content**. Exceptions in authentication or `before_request` fail closed with HTTP 503; a `Rejection` stops the request with its supplied status, error, and headers. `after_request` observes stored records; hook errors are warned about without changing the response, and close-hook errors are ignored.
+An extension module provides `create_extension(name, options, config)` and may implement `authenticate(token)`, `before_request(ctx)`, `recognize(text)`, `after_request(record)`, and `close()`. Authentication tries extensions in configuration order before the built-in `[apps]` keys. `before_request` runs only for requests proceeding to a provider, after validation and policy checks; its frozen context contains request metadata but **no request content**. Exceptions in authentication or `before_request` fail closed with HTTP 503; a `Rejection` stops the request with its supplied status, error, and headers. `recognize` receives the request text and returns extra `Entity` candidates, which are resolved together with the built-in ones; an exception or an invalid value also fails closed with HTTP 503. `after_request` observes stored records; hook errors are warned about without changing the response, and close-hook errors are ignored.
 
 ## Endpoints
 
@@ -111,7 +111,7 @@ Telemetry is metadata only. Request and response text, error text, user IDs, pol
 
 ## Security model and limits
 
-Detection is pattern- and dictionary-based and can miss data. In the synthetic M1 report, TCKN, VKN, and IBAN were each detected in 100% of their generated test cases; an unlabeled VKN was detected in 0 of 200 cases at the tested threshold. These figures apply only to that synthetic data, not real-world text. See the [recognizer report](reports/m1-recognizers.md).
+Detection is pattern- and dictionary-based and can miss data. An address is found only when it has a street word (such as Caddesi or Sokak) and a house number or postal code. In the synthetic M1 report, TCKN, VKN, and IBAN were each detected in 100% of their generated test cases; an unlabeled VKN was detected in 0 of 200 cases at the tested threshold. These figures apply only to that synthetic data, not real-world text. See the [recognizer report](reports/m1-recognizers.md).
 
 The server uses plain HTTP, so deploy it behind a TLS reverse proxy. Application and admin keys are stored as SHA-256 hashes. Provider API keys are read only from environment variables. Placeholder mappings are held in memory for one request only. Request content is stored masked by default, or not stored when `store_content = "none"`.
 

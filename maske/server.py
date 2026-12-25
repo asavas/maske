@@ -35,7 +35,7 @@ WIDGET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "widget")
 
 class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "Maske/0.1"
+    server_version = "Maske/0.2"
     gateway: Gateway  # set on the subclass created by make_server
 
     def log_message(self, fmt, *args):  # request content never goes to stderr

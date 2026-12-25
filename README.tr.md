@@ -4,7 +4,7 @@
 
 [![tests](https://github.com/asavas/maske/actions/workflows/tests.yml/badge.svg)](https://github.com/asavas/maske/actions/workflows/tests.yml)
 
-OpenAI-compatible LLM gateway that masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, plate),
+OpenAI-compatible LLM gateway that masks Turkish personal data (TCKN, VKN, IBAN, phone, e-mail, plate, name, address),
 routes requests by policy to local or external models and keeps a masked audit log. Python standard library only.
 Documentation is in Turkish.
 
@@ -14,7 +14,7 @@ Durum: MVP, yalnız sentetik veriyle denendi · Tasarım: [DESIGN.md](docs/DESIG
 Uygulamalar AI modellerine yalnız Gateway üzerinden erişir. Gateway her istekte:
 
 1. Uygulamayı anahtarından tanır.
-2. Türkçe kişisel veriyi bulur: TCKN, VKN, IBAN, telefon, e-posta, plaka, ad-soyad.
+2. Türkçe kişisel veriyi bulur: TCKN, VKN, IBAN, telefon, e-posta, plaka, ad-soyad, adres.
 3. Politikaya göre karar verir: olduğu gibi gönder, maskele, yerel modele yönlendir ya da engelle.
 4. Maskelenen değerleri `<TCKN_1>` gibi yer tutuculara çevirir, yanıtta geri koyar.
 5. İsteği kaydeder. Kayıtta içerik her zaman maskelidir ya da hiç tutulmaz.
@@ -228,7 +228,8 @@ kullanılmaz), agentgateway ve Bifrost Apache-2.0 lisanslıdır.
 
 ## MVP sınırları
 
-- Ad-soyad tespiti sözlüğe dayanır ve zayıftır (düşük güvenle işaretli). Adres tespiti yoktur.
+- Ad-soyad tespiti sözlüğe dayanır ve zayıftır (düşük güvenle işaretli). Adres tespiti kurala dayanır:
+  yalnız cadde, sokak, mahalle gibi bir sözcük ile kapı numarası ya da posta kodu birlikte geçen adresler bulunur.
 - Claude sağlayıcısında araç çağrısı (tools) desteklenmez; OpenAI uyumlu sağlayıcılarda araç çağrıları olduğu gibi
   geçer, argümanlardaki kişisel veri maskelenir.
 - `temperature` ve `top_p` Claude'a iletilmez (güncel modeller bu parametreleri kabul etmiyor).

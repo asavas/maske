@@ -78,7 +78,7 @@ yazılmaz. `sslmode` yoksa veya `disable` ise TLS kullanılmaz; `require` sertif
 ## Kapsam dışı (MVP)
 
 SSO, ayrıntılı rol yönetimi, çok kiracılı SaaS, ajan iş akışları, bütçe ve kota yönetimi, yüksek erişilebilirlik.
-Ek olarak MVP'de: adres tespiti, Claude sağlayıcısında araç çağrısı (tools), görsel ve dosya içeriğinin taranması
+Ek olarak MVP'de: model tabanlı adres tespiti (kurala dayalı `ADDRESS` 0.2.0'da eklendi), Claude sağlayıcısında araç çağrısı (tools), görsel ve dosya içeriğinin taranması
 (bunlar `UNSCANNED` sınıfına girer ve varsayılan politikada dış modele gönderilmez).
 
 ## Test verisi

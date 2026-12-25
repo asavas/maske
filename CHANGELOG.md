@@ -7,6 +7,8 @@ contain incompatible changes).
 
 ## [Unreleased]
 
+## [0.2.0] - YYYY-MM-DD
+
 ### Added
 
 - Optional extension hook `recognize(text) -> list[Entity]`: extensions can add
