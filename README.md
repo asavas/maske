@@ -27,7 +27,9 @@ The `postgres`, `otel`, and `anthropic` extras add the optional PostgreSQL drive
 
 Versioned wheels are published as assets on GitHub Releases; see [RELEASING.md](RELEASING.md) and [CHANGELOG.md](CHANGELOG.md).
 
-Build a Docker image from the repository root. The image defaults to the `postgres` extra; select extras at build time:
+From 0.2.0 on, each release also publishes a container image for linux/amd64 with the `postgres` and `otel` extras: `ghcr.io/asavas/maske:X.Y.Z`.
+
+To build a Docker image yourself, run the build from the repository root. The image defaults to the `postgres` extra; select extras at build time:
 
 ```bash
 docker build --build-arg MASKE_EXTRAS=postgres,otel -t maske .

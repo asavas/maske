@@ -1,3 +1,4 @@
+import re
 import tomllib
 import unittest
 from pathlib import Path
@@ -44,3 +45,12 @@ class PackagingTest(unittest.TestCase):
     def test_compose_and_helm_chart_are_present(self):
         self.assertTrue((ROOT / "deploy" / "compose" / "compose.yaml").is_file())
         self.assertTrue((ROOT / "deploy" / "helm" / "maske" / "Chart.yaml").is_file())
+
+    def test_helm_chart_uses_the_published_image_of_this_version(self):
+        chart = (ROOT / "deploy" / "helm" / "maske" / "Chart.yaml").read_text(encoding="utf-8")
+        values = (ROOT / "deploy" / "helm" / "maske" / "values.yaml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.search(r'(?m)^appVersion: "(.+)"$', chart).group(1), maske.__version__)
+        self.assertEqual(re.search(r'(?m)^  tag: "(.+)"$', values).group(1), maske.__version__)
+        self.assertEqual(re.search(r"(?m)^  repository: (.+)$", values).group(1),
+                         re.search(r"(?m)^      IMAGE: (.+)$", workflow).group(1))

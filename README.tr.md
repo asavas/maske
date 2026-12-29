@@ -49,7 +49,9 @@ pip install ".[postgres]"
 
 ### Docker
 
-Docker imajını depo kökünde oluşturun. Çalıştırırken `/etc/maske/gateway.toml`
+0.2.0'dan itibaren her sürümle `ghcr.io/asavas/maske:X.Y.Z` imajı yayımlanır
+(linux/amd64; `postgres` ve `otel` ekleriyle). Kendiniz derlemek için Docker
+imajını depo kökünde oluşturun. Çalıştırırken `/etc/maske/gateway.toml`
 yoluna yapılandırma dosyası bağlayın; PostgreSQL'li hazır demo için Compose'u
 kullanın.
 

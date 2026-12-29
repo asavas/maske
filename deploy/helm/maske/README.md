@@ -11,6 +11,11 @@ Install the chart:
 helm install maske ./deploy/helm/maske
 ```
 
+The default image is `ghcr.io/asavas/maske`, published for linux/amd64 with each
+release from 0.2.0 on, with the `postgres` and `otel` extras. On other
+architectures, or to use your own build, build the image from the repository
+root and set `image.repository` and `image.tag`.
+
 Create a Kubernetes Secret containing the complete PostgreSQL DSN before
 switching the chart to PostgreSQL. The chart does not create Secrets or accept
 the DSN value in `values.yaml`:

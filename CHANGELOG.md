@@ -20,6 +20,9 @@ contain incompatible changes).
   Sokak, Bulvarı, Mahallesi and similar) and a house number or postal code. Like `PERSON` it
   is rule-based and has a low default confidence. Streamed responses put back
   an `<ADDRESS_n>` placeholder that is split across chunks.
+- Container image `ghcr.io/asavas/maske:X.Y.Z` (linux/amd64, `postgres` and
+  `otel` extras), published with each release. The Helm chart's default image
+  did not exist before.
 
 ### Changed
 
